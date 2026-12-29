@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: bash eval/harbor/run_g1_g4.sh [dataset] [n_tasks]
 # Example: bash eval/harbor/run_g1_g4.sh swe-bench-verified 10
 
-DATASET="${1:-swe-bench-verified}"
+DATASET="${1:-NovitaAI/tb21-code-debug}"
 LIMIT="${2:-5}"
 JOBS_DIR="eval/harbor/jobs"
 HARBOR=".venv-eval/bin/harbor"
