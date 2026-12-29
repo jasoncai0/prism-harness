@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import type { ToolExecutionContext, ToolExecutionResult, ToolHandler } from "./types.js";
 
 const DANGEROUS_L2_PATTERNS = [
@@ -63,7 +64,8 @@ export const runShellTool: ToolHandler = {
     const silentTimeoutMs = Math.min(timeoutMs, 45_000);
 
     return new Promise<ToolExecutionResult>((resolve) => {
-      const child = spawn("zsh", ["-c", command], {
+      const shellBin = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
+      const child = spawn(shellBin, ["-c", command], {
         cwd: ctx.workspaceDir,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"], // stdin closed -> prevents TTY deadlock

@@ -32,7 +32,7 @@ class _BasePrismHarborAgent(BaseAgent):
         return "prism-harness"
 
     def version(self) -> str:
-        return "0.1.0"
+        return "0.4.0"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         # Ensure Node.js >= 22 is available in the container
@@ -66,6 +66,8 @@ class _BasePrismHarborAgent(BaseAgent):
             flags.append("--explore")
         if self.enable_critic:
             flags.append("--critic")
+        if getattr(self, "use_scheme_a", False):
+            flags.append("--scheme-a")
 
         flag_str = " ".join(flags)
         cmd = f"node /opt/prism-harness/dist/index.js run {shlex.quote(instruction)} {flag_str}".strip()
@@ -128,3 +130,15 @@ class PrismG3Agent(_BasePrismHarborAgent):
     @staticmethod
     def name() -> str:
         return "prism-g3-cross"
+
+
+class PrismG3SchemeAAgent(_BasePrismHarborAgent):
+    """G3-SchemeA: Kimi Coordinator Planner -> DeepSeek Coding Lane -> GLM Critic."""
+
+    enable_explore = True
+    enable_critic = True
+    use_scheme_a = True
+
+    @staticmethod
+    def name() -> str:
+        return "prism-g3-scheme-a"
