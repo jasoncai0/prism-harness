@@ -6,6 +6,7 @@ dist/
 .prism/
 .venv-eval/
 eval/harbor/jobs/
+eval/harbor/prism-bench/
 __pycache__/
 *.pyc
 *.sqlite
