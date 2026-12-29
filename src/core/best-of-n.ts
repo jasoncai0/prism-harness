@@ -66,7 +66,17 @@ export async function runBestOfN(
         }
 
         const stats = inspectGitDiffStats(wtDir);
-        const patch = execSync("git diff", { cwd: wtDir, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+        // Intent-to-add untracked files (excluding .prism/) so git diff captures newly created files cleanly
+        try {
+          execSync("git add -N -- . ':(exclude).prism'", { cwd: wtDir, stdio: "ignore" });
+        } catch {
+          // ignore if no untracked files
+        }
+        const patch = execSync("git diff -- . ':(exclude).prism'", {
+          cwd: wtDir,
+          encoding: "utf8",
+          maxBuffer: 4 * 1024 * 1024,
+        });
         return {
           candidateId: idx + 1,
           passedVerifier,

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LaneContext } from "../src/core/context.js";
-import { countWorkspaceSourceFiles, inspectGitDiffStats } from "../src/core/gating.js";
+import { buildFallbackDiffFromSnapshots, countWorkspaceSourceFiles, inspectGitDiffStats } from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
 import { toWireMessages, toWireTools } from "../src/providers/openai-compat.js";
 import { PriorityRateLimiter } from "../src/providers/types.js";
@@ -274,6 +274,26 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     expect(stats.changedFiles).toBe(1);
     expect(stats.changedLines).toBeGreaterThanOrEqual(2);
     expect(stats.untrackedFiles).toContain("brand_new.ts");
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("falls back to L1 rollbackSnapshots in non-git workspaces and catches real TS syntax errors (V0.4.1)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-nongit-"));
+    const tsFile = path.join(tmpDir, "bad.ts");
+    const brokenTs = "export function foo(x: number { return x + 1; }\n";
+    fs.writeFileSync(tsFile, brokenTs, "utf8");
+
+    const syn = verifyFileSyntax(tsFile, brokenTs);
+    expect(syn.ok).toBe(false);
+    expect(syn.error).toContain("TS syntax error");
+
+    const snapshots = new Map<string, string | null>([[tsFile, null]]);
+    const stats = inspectGitDiffStats(tmpDir, snapshots);
+    expect(stats.changedFiles).toBe(1);
+    expect(stats.untrackedFiles).toContain("bad.ts");
+    const fallbackDiff = buildFallbackDiffFromSnapshots(tmpDir, snapshots);
+    expect(fallbackDiff).toContain("+++ b/bad.ts");
+
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

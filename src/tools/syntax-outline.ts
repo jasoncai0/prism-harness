@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import type { ToolExecutionContext, ToolExecutionResult, ToolHandler } from "./types.js";
+
+const require = createRequire(import.meta.url);
 
 export interface SyntaxCheckResult {
   ok: boolean;
@@ -9,11 +12,11 @@ export interface SyntaxCheckResult {
 }
 
 /**
- * Fast post-edit syntax verification (V0.3):
+ * Fast post-edit syntax verification (V0.4.1 — real TS transpile diagnostics + JSON/JS/Py):
  * - .json: JSON.parse
  * - .js/.mjs/.cjs: node --check
+ * - .ts/.tsx: TypeScript `transpileModule` syntax diagnostics (<20ms, graceful no-op if `typescript` absent)
  * - .py: python3 -m py_compile
- * - .ts/.tsx: balanced delimiter & obvious syntax sanity check (avoids slow full tsc on every edit)
  */
 export function verifyFileSyntax(absPath: string, content: string): SyntaxCheckResult {
   const ext = path.extname(absPath).toLowerCase();
@@ -32,6 +35,34 @@ export function verifyFileSyntax(absPath: string, content: string): SyntaxCheckR
     } catch (err) {
       const e = err as { stderr?: Buffer };
       return { ok: false, error: `JS syntax error: ${(e.stderr?.toString("utf8") ?? "").trim().slice(0, 300)}` };
+    }
+  }
+  if (ext === ".ts" || ext === ".tsx") {
+    try {
+      const ts = require("typescript") as typeof import("typescript");
+      const result = ts.transpileModule(content, {
+        fileName: absPath,
+        reportDiagnostics: true,
+        compilerOptions: {
+          target: ts.ScriptTarget.ESNext,
+          module: ts.ModuleKind.ESNext,
+          jsx: ext === ".tsx" ? ts.JsxEmit.Preserve : ts.JsxEmit.None,
+        },
+      });
+      const errs = (result.diagnostics ?? []).filter((d) => d.category === ts.DiagnosticCategory.Error);
+      if (errs.length > 0) {
+        const first = errs[0];
+        const msg = ts.flattenDiagnosticMessageText(first.messageText, " ");
+        const line =
+          first.file && first.start !== undefined
+            ? first.file.getLineAndCharacterOfPosition(first.start).line + 1
+            : "?";
+        return { ok: false, error: `TS syntax error at line ${line}: ${msg}` };
+      }
+      return { ok: true };
+    } catch {
+      // Graceful fallback when typescript is not installed in a slim runtime container
+      return { ok: true };
     }
   }
   if (ext === ".py") {
@@ -61,10 +92,6 @@ const SYMBOL_PATTERNS: Array<{ lang: string[]; regex: RegExp }> = [
   },
 ];
 
-/**
- * L0 Symbol Outline Tool (V0.3 Retrieval Shaping):
- * Returns class/interface/function/type signatures with exact line numbers instead of dumping whole files.
- */
 export const codeOutlineTool: ToolHandler = {
   definition: {
     name: "code_outline",

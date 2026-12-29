@@ -8,14 +8,16 @@ import { ToolRegistry } from "../tools/registry.js";
 import { isWriteLevel, repairAndParseToolArgs, type ToolExecutionContext } from "../tools/types.js";
 import { LaneContext } from "./context.js";
 import {
+  buildFallbackDiffFromSnapshots,
   countWorkspaceSourceFiles,
   DEFAULT_GATING_POLICY,
   inspectGitDiffStats,
+  isGitRepository,
   listUntrackedFiles,
   type GatingDecisions,
   type GatingPolicy,
 } from "./gating.js";
-import type { CriticReport, HandoffPacket, ProviderId, ThinkingBudget } from "./ir.js";
+import type { CriticReport, HandoffPacket, ProviderId, ThinkingBudget, ToolCall } from "./ir.js";
 import { TaskLedger } from "./ledger.js";
 import { PrismStateStore } from "./state.js";
 
@@ -53,11 +55,7 @@ export interface RunTaskResult {
 }
 
 /**
- * Prism Cross-Model Orchestration Engine (V0.4):
- * - Scheme B (default): DeepSeek Main Lane (Coordinator+Coding) + gated Kimi Explore + gated GLM Critic.
- * - Scheme A (opt-in): Dedicated Coordinator planning pass (Kimi/GLM) -> DeepSeek Coding Lane -> GLM Critic.
- * - Includes V0.2 P0 fixes (untracked diff gating, hysteresis KV masking, wrap-up turn + fallback critic),
- *   V0.3 transactional L1 snapshots + syntax verification, and V0.4 SQLite session resume.
+ * Prism Cross-Model Orchestration Engine (V0.4.1 — Modular & Non-Git Container Safe).
  */
 export class PrismEngine {
   readonly adapters: Record<ProviderId, ProviderAdapter>;
@@ -97,42 +95,12 @@ export class PrismEngine {
     };
 
     const policy: GatingPolicy = { ...DEFAULT_GATING_POLICY, ...(opts.gatingPolicy ?? {}) };
-    const workspaceFileCount = countWorkspaceSourceFiles(this.config.workspaceDir);
-    const multimodalCue = /\b(ui|screenshot|figma|css|layout|visual|frontend|页面|截图)\b/i.test(opts.task);
-    const shouldExplore =
-      !opts.resumeSessionId &&
-      (topology === "scheme_a" || Boolean(opts.enableExploreSubAgent)) &&
-      this.adapters.kimi.isConfigured() &&
-      (topology === "scheme_a" || Boolean(opts.forceSubAgents) || workspaceFileCount >= policy.minFilesForExplore || multimodalCue);
+    const gating = this.resolveExploreGating(opts, topology, policy);
 
-    const exploreReason = opts.resumeSessionId
-      ? "resumed_session"
-      : !opts.enableExploreSubAgent && topology !== "scheme_a"
-        ? "disabled"
-        : !this.adapters.kimi.isConfigured()
-          ? "kimi_unconfigured"
-          : shouldExplore
-            ? topology === "scheme_a"
-              ? "scheme_a_coordinator"
-              : opts.forceSubAgents
-                ? "forced"
-                : multimodalCue
-                  ? "multimodal_cue"
-                  : `large_repo(files=${workspaceFileCount}>=${policy.minFilesForExplore})`
-            : `skipped_small_repo(files=${workspaceFileCount}<${policy.minFilesForExplore})`;
-
-    const gating: GatingDecisions = {
-      workspaceFileCount,
-      exploreTriggered: shouldExplore,
-      exploreReason,
-      criticTriggered: false,
-      criticReason: opts.enableCriticReview ? "pending" : "disabled",
-    };
-
-    // Phase A: Isolated Kimi Exploration / Scheme A Coordinator Plan
+    // Phase A: Optional Gated Kimi Exploration / Scheme-A Coordinator Plan
     let explorePointers = "";
-    if (shouldExplore) {
-      log(`[explore:kimi] Starting isolated ${topology === "scheme_a" ? "Scheme-A Coordinator plan" : "repository exploration"} (${exploreReason})...`);
+    if (gating.exploreTriggered) {
+      log(`[explore:kimi] Starting isolated ${topology === "scheme_a" ? "Scheme-A Coordinator plan" : "repository exploration"} (${gating.exploreReason})...`);
       try {
         explorePointers = await this.runExploreSubAgent(sessionId, opts.task, toolCtx, ledger, topology, opts.signal);
         this.store.appendBlackboard({
@@ -146,7 +114,7 @@ export class PrismEngine {
         this.store.logEvent(sessionId, "subagent_degraded", "explore", "kimi", { error: msg });
       }
     } else if (opts.enableExploreSubAgent) {
-      log(`[gate:explore] ${exploreReason} — zero cold-start overhead.`);
+      log(`[gate:explore] ${gating.exploreReason} — zero cold-start overhead.`);
     }
 
     // Phase B: Lane-Sticky Main Execution Loop (DeepSeek)
@@ -158,23 +126,7 @@ export class PrismEngine {
     ].join("\n\n");
 
     const mainCtx = new LaneContext("main", "deepseek", staticSystem, opts.hardConstraints ?? []);
-
-    if (opts.resumeSessionId) {
-      const saved = this.store.loadSessionSnapshot(opts.resumeSessionId);
-      if (saved) {
-        mainCtx.restoreMessages(saved.messages);
-        const healed = mainCtx.healDanglingToolCalls();
-        log(`[resume] Restored session ${opts.resumeSessionId} (${saved.messages.length} msgs, healed=${healed}).`);
-        mainCtx.appendTailNotice(`Session resumed. Continue completing the original task:\n${opts.task}`);
-      } else {
-        mainCtx.append({ role: "user", content: `Task:\n${opts.task}` });
-      }
-    } else {
-      const initialUserMsg = explorePointers
-        ? `Task:\n${opts.task}\n\n[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`
-        : `Task:\n${opts.task}`;
-      mainCtx.append({ role: "user", content: initialUserMsg });
-    }
+    this.seedMainContext(mainCtx, opts, explorePointers, log);
 
     const criticReports: CriticReport[] = [];
     let criticRound = 0;
@@ -182,57 +134,6 @@ export class PrismEngine {
     let finalOutput = "";
     let trippedBreaker: string | undefined;
     const maxTurns = opts.maxMainTurns ?? 20;
-
-    const maybeRunCritic = async (): Promise<"approved" | "rework" | "skipped"> => {
-      if (!opts.enableCriticReview || criticRound >= this.config.maxCriticRounds) return "skipped";
-      const diffStats = inspectGitDiffStats(this.config.workspaceDir);
-      const meetsRiskGate =
-        Boolean(opts.forceSubAgents) ||
-        doomLoopOccurred ||
-        diffStats.changedFiles >= policy.minChangedFilesForCritic ||
-        diffStats.changedLines >= policy.minChangedLinesForCritic;
-
-      if (!meetsRiskGate) {
-        gating.criticReason = `skipped_low_risk(files=${diffStats.changedFiles}<${policy.minChangedFilesForCritic},lines=${diffStats.changedLines}<${policy.minChangedLinesForCritic})`;
-        log(`[gate:critic] ${gating.criticReason} — zero critic overhead.`);
-        return "skipped";
-      }
-
-      const criticAdapter = this.adapters.glm.isConfigured()
-        ? this.adapters.glm
-        : this.adapters.kimi.isConfigured()
-          ? this.adapters.kimi
-          : null;
-      if (!criticAdapter) return "skipped";
-
-      gating.criticTriggered = true;
-      gating.criticReason = opts.forceSubAgents
-        ? "forced"
-        : doomLoopOccurred
-          ? "doom_loop_escalation"
-          : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
-      criticRound += 1;
-      log(`[critic:${criticAdapter.id}] Running independent diff review (${gating.criticReason}, round ${criticRound}/${this.config.maxCriticRounds})...`);
-      try {
-        const report = await this.runCriticSubAgent(sessionId, criticAdapter, opts.task, finalOutput || "(wrap-up diff review)", ledger, opts.signal);
-        criticReports.push(report);
-        const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
-        if (report.verdict === "request_changes" && actionable.length > 0) {
-          log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
-          mainCtx.appendTailNotice(
-            `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
-          );
-          return "rework";
-        }
-        log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
-        return "approved";
-      } catch (err) {
-        const msg = (err as Error).message;
-        log(`[critic:${criticAdapter.id}] DEGRADED (non-fatal): ${msg.slice(0, 180)}`);
-        this.store.logEvent(sessionId, "subagent_degraded", "critic", criticAdapter.id, { error: msg });
-        return "skipped";
-      }
-    };
 
     for (let turn = 1; turn <= maxTurns; turn++) {
       const check = ledger.checkCircuitBreakers();
@@ -256,11 +157,9 @@ export class PrismEngine {
         break;
       }
 
-      // V0.2 P0 #2: Hysteresis Observation Masking (high/low watermarks + turn cooldown)
       const masked = mainCtx.applyHysteresisMasking(turn);
       if (masked > 0) log(`[context] Hysteresis masked ${masked} stale oversized tool observations.`);
 
-      // V0.2 P0 #3: Graceful wrap-up notice on penultimate turn
       if (turn === maxTurns - 1) {
         mainCtx.appendTailNotice("1 turn remaining before maxMainTurns. Run final verification now and provide a concise final summary.");
       }
@@ -292,62 +191,55 @@ export class PrismEngine {
       this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
 
       if (res.toolCalls.length > 0) {
-        for (const tc of res.toolCalls) {
-          const handler = mainTools.get(tc.name);
-          if (!handler) {
-            mainCtx.append({
-              role: "tool",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: `Unknown tool: ${tc.name}`,
-            });
-            continue;
-          }
-          const parsed = repairAndParseToolArgs(tc.argumentsJson);
-          if (!parsed.ok) {
-            mainCtx.append({
-              role: "tool",
-              toolCallId: tc.id,
-              toolName: tc.name,
-              content: `ARGUMENT_ERROR: ${parsed.error}`,
-            });
-            ledger.recordToolOutcome({ isError: true, errorText: parsed.error, isWriteTool: false });
-            continue;
-          }
-          log(`[main:tool] ${tc.name}(${JSON.stringify(parsed.args).slice(0, 120)})`);
-          const result = await handler.execute(parsed.args, toolCtx);
-          ledger.recordToolOutcome({
-            isError: result.isError,
-            errorText: result.isError ? result.content : undefined,
-            isWriteTool: isWriteLevel(handler.definition.sideEffectLevel),
-          });
-          mainCtx.append({
-            role: "tool",
-            toolCallId: tc.id,
-            toolName: tc.name,
-            content: result.content,
-          });
-        }
+        await this.executeToolBatch(res.toolCalls, mainTools, toolCtx, mainCtx, ledger, log);
         this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
         continue;
       }
 
       finalOutput = res.content;
-      const criticOutcome = await maybeRunCritic();
-      if (criticOutcome === "rework") continue;
+      const criticOutcome = await this.runCriticGate({
+        sessionId,
+        opts,
+        policy,
+        gating,
+        criticRound,
+        doomLoopOccurred,
+        finalOutput,
+        toolCtx,
+        mainCtx,
+        criticReports,
+        ledger,
+        log,
+      });
+      if (criticOutcome === "rework") {
+        criticRound += 1;
+        continue;
+      }
+      if (criticOutcome === "approved") criticRound += 1;
       break;
     }
 
-    // V0.2 P0 #3: Post-loop fallback if maxTurns exhausted with workspace edits
     if (!finalOutput) {
-      const diffStats = inspectGitDiffStats(this.config.workspaceDir);
+      const diffStats = inspectGitDiffStats(this.config.workspaceDir, toolCtx.rollbackSnapshots);
       if (diffStats.changedFiles > 0 && criticRound === 0) {
-        await maybeRunCritic();
+        await this.runCriticGate({
+          sessionId,
+          opts,
+          policy,
+          gating,
+          criticRound,
+          doomLoopOccurred,
+          finalOutput: "(wrap-up diff review)",
+          toolCtx,
+          mainCtx,
+          criticReports,
+          ledger,
+          log,
+        });
       }
       finalOutput = `[Completed with maxTurns=${maxTurns} reached; changedFiles=${diffStats.changedFiles}, changedLines=${diffStats.changedLines}]`;
     }
 
-    // V0.2 P1 #6: Detect stray untracked temp files left behind
     const afterUntracked = listUntrackedFiles(this.config.workspaceDir);
     const strayUntrackedFiles = afterUntracked.filter((f) => !baselineUntracked.has(f));
     if (strayUntrackedFiles.length > 0) {
@@ -366,6 +258,167 @@ export class PrismEngine {
       kvCacheSummary: ledger.kvCacheSummary,
       trippedBreaker,
     };
+  }
+
+  private resolveExploreGating(opts: RunTaskOptions, topology: TopologyMode, policy: GatingPolicy): GatingDecisions {
+    const workspaceFileCount = countWorkspaceSourceFiles(this.config.workspaceDir);
+    const multimodalCue = /\b(ui|screenshot|figma|css|layout|visual|frontend|页面|截图)\b/i.test(opts.task);
+    const shouldExplore =
+      !opts.resumeSessionId &&
+      (topology === "scheme_a" || Boolean(opts.enableExploreSubAgent)) &&
+      this.adapters.kimi.isConfigured() &&
+      (topology === "scheme_a" || Boolean(opts.forceSubAgents) || workspaceFileCount >= policy.minFilesForExplore || multimodalCue);
+
+    const exploreReason = opts.resumeSessionId
+      ? "resumed_session"
+      : !opts.enableExploreSubAgent && topology !== "scheme_a"
+        ? "disabled"
+        : !this.adapters.kimi.isConfigured()
+          ? "kimi_unconfigured"
+          : shouldExplore
+            ? topology === "scheme_a"
+              ? "scheme_a_coordinator"
+              : opts.forceSubAgents
+                ? "forced"
+                : multimodalCue
+                  ? "multimodal_cue"
+                  : `large_repo(files=${workspaceFileCount}>=${policy.minFilesForExplore})`
+            : `skipped_small_repo(files=${workspaceFileCount}<${policy.minFilesForExplore})`;
+
+    return {
+      workspaceFileCount,
+      exploreTriggered: shouldExplore,
+      exploreReason,
+      criticTriggered: false,
+      criticReason: opts.enableCriticReview ? "pending" : "disabled",
+    };
+  }
+
+  private seedMainContext(
+    mainCtx: LaneContext,
+    opts: RunTaskOptions,
+    explorePointers: string,
+    log: (line: string) => void
+  ): void {
+    if (opts.resumeSessionId) {
+      const saved = this.store.loadSessionSnapshot(opts.resumeSessionId);
+      if (saved) {
+        mainCtx.restoreMessages(saved.messages);
+        const healed = mainCtx.healDanglingToolCalls();
+        log(`[resume] Restored session ${opts.resumeSessionId} (${saved.messages.length} msgs, healed=${healed}).`);
+        mainCtx.appendTailNotice(`Session resumed. Continue completing the original task:\n${opts.task}`);
+        return;
+      }
+    }
+    const initialUserMsg = explorePointers
+      ? `Task:\n${opts.task}\n\n[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`
+      : `Task:\n${opts.task}`;
+    mainCtx.append({ role: "user", content: initialUserMsg });
+  }
+
+  private async executeToolBatch(
+    toolCalls: ToolCall[],
+    registry: ToolRegistry,
+    toolCtx: ToolExecutionContext,
+    ctx: LaneContext,
+    ledger: TaskLedger,
+    log: (line: string) => void
+  ): Promise<void> {
+    for (const tc of toolCalls) {
+      const handler = registry.get(tc.name);
+      if (!handler) {
+        ctx.append({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `Unknown tool: ${tc.name}` });
+        continue;
+      }
+      const parsed = repairAndParseToolArgs(tc.argumentsJson);
+      if (!parsed.ok) {
+        ctx.append({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: `ARGUMENT_ERROR: ${parsed.error}` });
+        ledger.recordToolOutcome({ isError: true, errorText: parsed.error, isWriteTool: false });
+        continue;
+      }
+      log(`[main:tool] ${tc.name}(${JSON.stringify(parsed.args).slice(0, 120)})`);
+      const result = await handler.execute(parsed.args, toolCtx);
+      ledger.recordToolOutcome({
+        isError: result.isError,
+        errorText: result.isError ? result.content : undefined,
+        isWriteTool: isWriteLevel(handler.definition.sideEffectLevel),
+      });
+      ctx.append({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: result.content });
+    }
+  }
+
+  private async runCriticGate(params: {
+    sessionId: string;
+    opts: RunTaskOptions;
+    policy: GatingPolicy;
+    gating: GatingDecisions;
+    criticRound: number;
+    doomLoopOccurred: boolean;
+    finalOutput: string;
+    toolCtx: ToolExecutionContext;
+    mainCtx: LaneContext;
+    criticReports: CriticReport[];
+    ledger: TaskLedger;
+    log: (line: string) => void;
+  }): Promise<"approved" | "rework" | "skipped"> {
+    const { opts, policy, gating, criticRound, doomLoopOccurred, toolCtx, log } = params;
+    if (!opts.enableCriticReview || criticRound >= this.config.maxCriticRounds) return "skipped";
+
+    const diffStats = inspectGitDiffStats(this.config.workspaceDir, toolCtx.rollbackSnapshots);
+    const meetsRiskGate =
+      Boolean(opts.forceSubAgents) ||
+      doomLoopOccurred ||
+      diffStats.changedFiles >= policy.minChangedFilesForCritic ||
+      diffStats.changedLines >= policy.minChangedLinesForCritic;
+
+    if (!meetsRiskGate) {
+      gating.criticReason = `skipped_low_risk(files=${diffStats.changedFiles}<${policy.minChangedFilesForCritic},lines=${diffStats.changedLines}<${policy.minChangedLinesForCritic})`;
+      log(`[gate:critic] ${gating.criticReason} — zero critic overhead.`);
+      return "skipped";
+    }
+
+    const criticAdapter = this.adapters.glm.isConfigured()
+      ? this.adapters.glm
+      : this.adapters.kimi.isConfigured()
+        ? this.adapters.kimi
+        : null;
+    if (!criticAdapter) return "skipped";
+
+    gating.criticTriggered = true;
+    gating.criticReason = opts.forceSubAgents
+      ? "forced"
+      : doomLoopOccurred
+        ? "doom_loop_escalation"
+        : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
+
+    log(`[critic:${criticAdapter.id}] Running independent diff review (${gating.criticReason}, round ${criticRound + 1}/${this.config.maxCriticRounds})...`);
+    try {
+      const report = await this.runCriticSubAgent(
+        params.sessionId,
+        criticAdapter,
+        opts.task,
+        params.finalOutput,
+        toolCtx.rollbackSnapshots,
+        params.ledger,
+        opts.signal
+      );
+      params.criticReports.push(report);
+      const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
+      if (report.verdict === "request_changes" && actionable.length > 0) {
+        log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
+        params.mainCtx.appendTailNotice(
+          `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
+        );
+        return "rework";
+      }
+      log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
+      return "approved";
+    } catch (err) {
+      const msg = (err as Error).message;
+      log(`[critic:${criticAdapter.id}] DEGRADED (non-fatal): ${msg.slice(0, 180)}`);
+      this.store.logEvent(params.sessionId, "subagent_degraded", "critic", criticAdapter.id, { error: msg });
+      return "skipped";
+    }
   }
 
   private async runExploreSubAgent(
@@ -426,17 +479,23 @@ export class PrismEngine {
     adapter: ProviderAdapter,
     task: string,
     mainSummary: string,
+    snapshots: Map<string, string | null> | undefined,
     ledger: TaskLedger,
     signal?: AbortSignal
   ): Promise<CriticReport> {
-    let gitDiff = "(no git diff available)";
-    try {
-      gitDiff = execSync("git diff", { cwd: this.config.workspaceDir, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }).slice(
-        0,
-        12_000
-      );
-    } catch {
-      // non-git workspace
+    let diffText = "";
+    if (isGitRepository(this.config.workspaceDir)) {
+      try {
+        diffText = execSync("git diff", { cwd: this.config.workspaceDir, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }).slice(
+          0,
+          12_000
+        );
+      } catch {
+        // fallback below
+      }
+    }
+    if (!diffText) {
+      diffText = buildFallbackDiffFromSnapshots(this.config.workspaceDir, snapshots) || "(empty diff)";
     }
 
     const ctx = new LaneContext(
@@ -450,7 +509,7 @@ export class PrismEngine {
     );
     ctx.append({
       role: "user",
-      content: `Original Task:\n${task}\n\nAuthor Summary:\n${mainSummary}\n\nGit Diff:\n${gitDiff || "(empty diff)"}`,
+      content: `Original Task:\n${task}\n\nAuthor Summary:\n${mainSummary}\n\nDiff:\n${diffText}`,
     });
 
     const res = await adapter.complete({

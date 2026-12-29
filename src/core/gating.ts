@@ -50,6 +50,15 @@ export function countWorkspaceSourceFiles(rootDir: string, cap = 500): number {
   return count;
 }
 
+export function isGitRepository(workspaceDir: string): boolean {
+  try {
+    execSync("git rev-parse --is-inside-work-tree", { cwd: workspaceDir, stdio: "ignore", timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function listUntrackedFiles(workspaceDir: string): string[] {
   try {
     const out = execSync("git status --porcelain", { cwd: workspaceDir, encoding: "utf8", timeout: 5000 });
@@ -67,14 +76,61 @@ export function listUntrackedFiles(workspaceDir: string): string[] {
 }
 
 /**
- * Counts BOTH tracked git diff changes AND newly created untracked files
- * (fixes V0.1 P0 #1 where brand-new files were invisible to `git diff --numstat`).
+ * Builds an in-memory unified-style diff from L1 rollbackSnapshots for non-git workspaces
+ * (e.g., Harbor containers without `.git`), keeping Critic review fully functional.
  */
-export function inspectGitDiffStats(workspaceDir: string): {
+export function buildFallbackDiffFromSnapshots(
+  workspaceDir: string,
+  snapshots?: Map<string, string | null>,
+  maxChars = 12_000
+): string {
+  if (!snapshots || snapshots.size === 0) return "";
+  const chunks: string[] = [];
+  for (const [abs, prev] of snapshots.entries()) {
+    const rel = path.relative(workspaceDir, abs);
+    const cur = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+    if (prev === cur) continue;
+    const prevLines = prev ? prev.split("\n") : [];
+    const curLines = cur ? cur.split("\n") : [];
+    chunks.push(
+      `--- a/${rel}\n+++ b/${rel}\n@@ snapshot_lines=${prevLines.length} -> ${curLines.length} @@\n${curLines.map((l) => `+${l}`).join("\n")}`
+    );
+  }
+  return chunks.join("\n\n").slice(0, maxChars);
+}
+
+/**
+ * Counts BOTH tracked git diff changes AND newly created untracked files.
+ * Backward-compatible: when `workspaceDir` is not a git repo and `snapshots` is provided,
+ * falls back cleanly to L1 rollbackSnapshots so Critic gating works in non-git containers.
+ */
+export function inspectGitDiffStats(
+  workspaceDir: string,
+  snapshots?: Map<string, string | null>
+): {
   changedFiles: number;
   changedLines: number;
   untrackedFiles: string[];
 } {
+  if (!isGitRepository(workspaceDir)) {
+    if (!snapshots || snapshots.size === 0) {
+      return { changedFiles: 0, changedLines: 0, untrackedFiles: [] };
+    }
+    let changedFiles = 0;
+    let changedLines = 0;
+    const untrackedFiles: string[] = [];
+    for (const [abs, prev] of snapshots.entries()) {
+      const cur = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null;
+      if (prev === cur) continue;
+      changedFiles += 1;
+      const prevLen = prev ? prev.split("\n").length : 0;
+      const curLen = cur ? cur.split("\n").length : 0;
+      changedLines += Math.max(Math.abs(curLen - prevLen), Math.min(curLen, 20));
+      if (prev === null) untrackedFiles.push(path.relative(workspaceDir, abs));
+    }
+    return { changedFiles, changedLines, untrackedFiles };
+  }
+
   let changedFiles = 0;
   let changedLines = 0;
 
@@ -89,7 +145,7 @@ export function inspectGitDiffStats(workspaceDir: string): {
       }
     }
   } catch {
-    // non-git workspace
+    // ignore
   }
 
   const untrackedFiles = listUntrackedFiles(workspaceDir);

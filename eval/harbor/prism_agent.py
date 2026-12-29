@@ -110,6 +110,17 @@ class _BasePrismHarborAgent(BaseAgent):
         }
 
 
+class PrismG1BaselineAgent(_BasePrismHarborAgent):
+    """G1: Minimal single-model baseline (DeepSeek, no explore/critic, thinking off)."""
+
+    enable_explore = False
+    enable_critic = False
+
+    @staticmethod
+    def name() -> str:
+        return "prism-g1-baseline"
+
+
 class PrismG2Agent(_BasePrismHarborAgent):
     """G2: Single-Model DeepSeek + Prism Harness (no Explore/Critic sub-agents)."""
 

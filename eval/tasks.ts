@@ -258,6 +258,310 @@ test("releases concurrency slot even when task rejects", async () => {
 `,
     verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
   },
+  {
+    id: "T4-dag-topo-sort",
+    title: "Implement deterministic DAG topological sort with cycle detection",
+    prompt:
+      "Fix `src/dag.mjs` so `topoSort(nodes, edges)` returns a valid deterministic lexicographical topological order (tie-breaking smallest node name first using Kahn's algorithm) and throws an Error whose message contains `CYCLE` if any cycle exists (including self-loops). Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/dag.mjs": `export function topoSort(nodes, edges) {
+  // BUG: returns input order without respecting edges or detecting cycles
+  return [...nodes];
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { topoSort } from "../src/dag.mjs";
+
+test("simple chain", () => {
+  assert.deepEqual(topoSort(["b", "a"], [["a", "b"]]), ["a", "b"]);
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { topoSort } from "../src/dag.mjs";
+
+test("lexicographical tie-breaking", () => {
+  assert.deepEqual(topoSort(["c", "a", "b", "d"], [["a", "d"], ["b", "d"]]), ["a", "b", "c", "d"]);
+});
+
+test("detects cycles and self-loops", () => {
+  assert.throws(() => topoSort(["a", "b"], [["a", "b"], ["b", "a"]]), /CYCLE/i);
+  assert.throws(() => topoSort(["a"], [["a", "a"]]), /CYCLE/i);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T5-json-patch",
+    title: "Implement RFC 6902 JSON Patch (add, remove, replace, test)",
+    prompt:
+      "Implement `applyPatch(doc, ops)` in `src/patch.mjs` supporting RFC 6902 `add`, `remove`, `replace`, and `test` operations with JSON Pointer escaping (`~1` -> `/`, `~0` -> `~`) and array `-` append. Must be immutable (do not mutate input `doc`) and atomic (if a `test` op fails, throw an Error). Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/patch.mjs": `export function applyPatch(doc, ops) {
+  // BUG: stub implementation
+  return doc;
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { applyPatch } from "../src/patch.mjs";
+
+test("replace top-level key", () => {
+  const out = applyPatch({ a: 1 }, [{ op: "replace", path: "/a", value: 2 }]);
+  assert.deepEqual(out, { a: 2 });
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { applyPatch } from "../src/patch.mjs";
+
+test("immutable add/remove/replace with array append and pointer escaping", () => {
+  const orig = { items: [1, 2], "a/b": { "c~d": "old" } };
+  const out = applyPatch(orig, [
+    { op: "add", path: "/items/-", value: 3 },
+    { op: "remove", path: "/items/0" },
+    { op: "replace", path: "/a~1b/c~0d", value: "new" },
+    { op: "test", path: "/a~1b/c~0d", value: "new" },
+  ]);
+  assert.deepEqual(orig.items, [1, 2]);
+  assert.deepEqual(out, { items: [2, 3], "a/b": { "c~d": "new" } });
+});
+
+test("fails when test op mismatches", () => {
+  assert.throws(() => applyPatch({ a: 1 }, [{ op: "test", path: "/a", value: 99 }]));
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T6-trie-router",
+    title: "Implement HTTP Trie router with :param and *wildcard priority",
+    prompt:
+      "Implement `Router` in `src/router.mjs` with `add(method, pattern, handler)` and `match(method, urlPath)` returning `{ handler, params }` or `null`. Precedence: static segment > `:param` > `*wildcard` (captures rest of path). Strip query string before matching. Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/router.mjs": `export class Router {
+  add(method, pattern, handler) {}
+  match(method, urlPath) {
+    return null;
+  }
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { Router } from "../src/router.mjs";
+
+test("static route", () => {
+  const r = new Router();
+  r.add("GET", "/health", "ok");
+  assert.equal(r.match("GET", "/health")?.handler, "ok");
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { Router } from "../src/router.mjs";
+
+test("precedence static > param > wildcard and query stripping", () => {
+  const r = new Router();
+  r.add("GET", "/users/me", "me");
+  r.add("GET", "/users/:id", "user");
+  r.add("GET", "/files/*path", "files");
+
+  assert.equal(r.match("GET", "/users/me?x=1")?.handler, "me");
+  assert.deepEqual(r.match("GET", "/users/42?tab=bio"), { handler: "user", params: { id: "42" } });
+  assert.deepEqual(r.match("GET", "/files/a/b/c.txt"), { handler: "files", params: { path: "a/b/c.txt" } });
+  assert.equal(r.match("POST", "/users/me"), null);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T7-csv-rfc4180",
+    title: "Implement RFC 4180 CSV parser handling quoted commas and newlines",
+    prompt:
+      "Fix `parseCsv(text)` in `src/csv.mjs` to return `string[][]` per RFC 4180: handle double-quoted fields containing commas, embedded newlines (`\\n` and `\\r\\n`), and escaped quotes (`\"\"` -> `\"`). Ignore a single trailing newline at EOF. Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/csv.mjs": `export function parseCsv(text) {
+  // BUG: naive split breaks on quoted commas, quotes, and newlines
+  return text.trim().split("\\n").map((line) => line.split(","));
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { parseCsv } from "../src/csv.mjs";
+
+test("simple csv", () => {
+  assert.deepEqual(parseCsv("a,b\\n1,2"), [["a", "b"], ["1", "2"]]);
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { parseCsv } from "../src/csv.mjs";
+
+test("quoted commas, escaped quotes, and multiline fields", () => {
+  const input = 'name,note\\r\\n"Alice, Jr.","He said ""hi""\\nnext line"\\r\\nBob,plain\\n';
+  assert.deepEqual(parseCsv(input), [
+    ["name", "note"],
+    ["Alice, Jr.", 'He said "hi"\nnext line'],
+    ["Bob", "plain"],
+  ]);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T8-token-bucket",
+    title: "Implement refillable TokenBucket rate limiter with injectable clock",
+    prompt:
+      "Fix `TokenBucket` in `src/bucket.mjs`: `constructor(capacity, refillPerSec, nowFn = () => Date.now())`, `tryConsume(tokens = 1)` refills based on elapsed seconds (capped at `capacity`) and returns `true`/`false`, and `msUntilAvailable(tokens = 1)` returns 0 if available or exact ceil ms to wait. Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/bucket.mjs": `export class TokenBucket {
+  constructor(capacity, refillPerSec, nowFn = () => Date.now()) {
+    this.capacity = capacity;
+    this.refillPerSec = refillPerSec;
+    this.now = nowFn;
+    this.tokens = capacity;
+  }
+  tryConsume(tokens = 1) {
+    if (this.tokens < tokens) return false;
+    this.tokens -= tokens;
+    return true;
+  }
+  msUntilAvailable(tokens = 1) {
+    return 0;
+  }
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { TokenBucket } from "../src/bucket.mjs";
+
+test("consumes initial capacity", () => {
+  const b = new TokenBucket(2, 1, () => 0);
+  assert.equal(b.tryConsume(2), true);
+  assert.equal(b.tryConsume(1), false);
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { TokenBucket } from "../src/bucket.mjs";
+
+test("refills over time capped at capacity and computes wait ms", () => {
+  let t = 0;
+  const b = new TokenBucket(5, 2, () => t); // 2 tokens/sec
+  assert.equal(b.tryConsume(5), true);
+  assert.equal(b.msUntilAvailable(1), 500);
+  t = 250;
+  assert.equal(b.tryConsume(1), false);
+  assert.equal(b.msUntilAvailable(1), 250);
+  t = 500;
+  assert.equal(b.tryConsume(1), true);
+  t = 100000;
+  assert.equal(b.tryConsume(6), false); // capped at capacity 5
+  assert.equal(b.tryConsume(5), true);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T9-cron-matcher",
+    title: "Implement 5-field cron expression matcher",
+    prompt:
+      "Implement `matchesCron(expr, date)` in `src/cron.mjs` for standard 5-field cron (`minute hour dayOfMonth month dayOfWeek`, using UTC fields of `date`). Support `*`, exact integers, comma lists (`1,15`), ranges (`1-5`), and steps (`*/15`, `10-20/5`). Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/cron.mjs": `export function matchesCron(expr, date) {
+  return false;
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { matchesCron } from "../src/cron.mjs";
+
+test("wildcard matches", () => {
+  assert.equal(matchesCron("* * * * *", new Date("2026-01-01T00:00:00Z")), true);
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { matchesCron } from "../src/cron.mjs";
+
+test("steps, ranges, lists, and dayOfWeek", () => {
+  // 2026-03-16 is Monday (UTC day = 1)
+  const d = new Date("2026-03-16T14:30:00Z");
+  assert.equal(matchesCron("*/15 12-16 16 3 1-5", d), true);
+  assert.equal(matchesCron("0,30 14 * * 1", d), true);
+  assert.equal(matchesCron("10-25/5 14 * * *", d), false);
+  assert.equal(matchesCron("30 14 * * 0,6", d), false);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
+  {
+    id: "T10-event-bus",
+    title: "Implement wildcard EventBus with once and safe unsubscribe",
+    prompt:
+      "Implement `EventBus` in `src/bus.mjs` with `on(pattern, fn)` (returning an `unsubscribe` function), `once(pattern, fn)`, and `emit(topic, payload)`. Patterns support dot-separated segments with `*` (single segment wildcard) and `#` (multi-segment trailing wildcard). Unsubscribing inside a handler must NOT skip remaining listeners. Verify with `node --test test/basic.test.mjs`.",
+    hardConstraints: ["Do NOT modify test/basic.test.mjs"],
+    setupFiles: {
+      "src/bus.mjs": `export class EventBus {
+  on(pattern, fn) { return () => {}; }
+  once(pattern, fn) { return () => {}; }
+  emit(topic, payload) {}
+}
+`,
+      "test/basic.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { EventBus } from "../src/bus.mjs";
+
+test("exact topic emit", () => {
+  const bus = new EventBus();
+  let got = null;
+  bus.on("a.b", (p) => { got = p; });
+  bus.emit("a.b", 123);
+  assert.equal(got, 123);
+});
+`,
+    },
+    hiddenVerifierFile: "test/hidden.verify.mjs",
+    hiddenVerifierContent: `import test from "node:test";
+import assert from "node:assert/strict";
+import { EventBus } from "../src/bus.mjs";
+
+test("wildcards, once, and safe self-unsubscribe during emit", () => {
+  const bus = new EventBus();
+  const seen = [];
+  const off1 = bus.on("agent.*", (p) => { seen.push("star:" + p); off1(); });
+  bus.on("agent.#", (p) => { seen.push("hash:" + p); });
+  bus.once("agent.tool.run", (p) => { seen.push("once:" + p); });
+
+  bus.emit("agent.start", 1);
+  bus.emit("agent.start", 2);
+  bus.emit("agent.tool.run", 3);
+  bus.emit("agent.tool.run", 4);
+
+  assert.deepEqual(seen, ["star:1", "hash:1", "hash:2", "hash:3", "once:3", "hash:4"]);
+});
+`,
+    verifyCommand: "node --test test/basic.test.mjs test/hidden.verify.mjs",
+  },
 ];
 
 export function materializeTaskRepo(task: EvalTask): string {
