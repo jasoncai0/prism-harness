@@ -9,13 +9,22 @@ export interface GatingPolicy {
   minChangedFilesForCritic: number;
   /** Or if diff (tracked + untracked) adds/deletes at least this many lines */
   minChangedLinesForCritic: number;
+  /** Lower line threshold for high-density logic (parsers, state machines, concurrency, regex, routers) */
+  minChangedLinesHighDensity: number;
 }
 
 export const DEFAULT_GATING_POLICY: GatingPolicy = {
   minFilesForExplore: 25,
   minChangedFilesForCritic: 2,
   minChangedLinesForCritic: 80,
+  minChangedLinesHighDensity: 60,
 };
+
+const HIGH_DENSITY_CUE = /\b(parser|parse|lexer|csv|rfc\s*\d+|regex|cron|state.?machine|concurren|mutex|lock|patch|trie|router|semver|dag|topo|cache|ttl|lru|bucket|wildcard)\b/i;
+
+export function isHighDensityTask(task: string): boolean {
+  return HIGH_DENSITY_CUE.test(task);
+}
 
 export interface GatingDecisions {
   workspaceFileCount: number;

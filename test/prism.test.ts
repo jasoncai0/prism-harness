@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LaneContext } from "../src/core/context.js";
-import { buildFallbackDiffFromSnapshots, countWorkspaceSourceFiles, inspectGitDiffStats } from "../src/core/gating.js";
+import {
+  buildFallbackDiffFromSnapshots,
+  countWorkspaceSourceFiles,
+  inspectGitDiffStats,
+  isHighDensityTask,
+} from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
 import { toWireMessages, toWireTools } from "../src/providers/openai-compat.js";
 import { PriorityRateLimiter } from "../src/providers/types.js";
@@ -293,6 +298,8 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     expect(stats.untrackedFiles).toContain("bad.ts");
     const fallbackDiff = buildFallbackDiffFromSnapshots(tmpDir, snapshots);
     expect(fallbackDiff).toContain("+++ b/bad.ts");
+    expect(isHighDensityTask("Fix parseCsv per RFC 4180")).toBe(true);
+    expect(isHighDensityTask("Update README typo")).toBe(false);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });

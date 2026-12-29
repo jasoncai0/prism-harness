@@ -13,6 +13,7 @@ import {
   DEFAULT_GATING_POLICY,
   inspectGitDiffStats,
   isGitRepository,
+  isHighDensityTask,
   listUntrackedFiles,
   type GatingDecisions,
   type GatingPolicy,
@@ -365,14 +366,16 @@ export class PrismEngine {
     if (!opts.enableCriticReview || criticRound >= this.config.maxCriticRounds) return "skipped";
 
     const diffStats = inspectGitDiffStats(this.config.workspaceDir, toolCtx.rollbackSnapshots);
+    const highDensity = isHighDensityTask(opts.task);
+    const effectiveLineThreshold = highDensity ? policy.minChangedLinesHighDensity : policy.minChangedLinesForCritic;
     const meetsRiskGate =
       Boolean(opts.forceSubAgents) ||
       doomLoopOccurred ||
       diffStats.changedFiles >= policy.minChangedFilesForCritic ||
-      diffStats.changedLines >= policy.minChangedLinesForCritic;
+      diffStats.changedLines >= effectiveLineThreshold;
 
     if (!meetsRiskGate) {
-      gating.criticReason = `skipped_low_risk(files=${diffStats.changedFiles}<${policy.minChangedFilesForCritic},lines=${diffStats.changedLines}<${policy.minChangedLinesForCritic})`;
+      gating.criticReason = `skipped_low_risk(files=${diffStats.changedFiles}<${policy.minChangedFilesForCritic},lines=${diffStats.changedLines}<${effectiveLineThreshold})`;
       log(`[gate:critic] ${gating.criticReason} — zero critic overhead.`);
       return "skipped";
     }
@@ -389,7 +392,9 @@ export class PrismEngine {
       ? "forced"
       : doomLoopOccurred
         ? "doom_loop_escalation"
-        : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
+        : highDensity && diffStats.changedLines >= policy.minChangedLinesHighDensity && diffStats.changedLines < policy.minChangedLinesForCritic
+          ? `high_density_gate(lines=${diffStats.changedLines}>=${policy.minChangedLinesHighDensity})`
+          : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
 
     log(`[critic:${criticAdapter.id}] Running independent diff review (${gating.criticReason}, round ${criticRound + 1}/${this.config.maxCriticRounds})...`);
     try {

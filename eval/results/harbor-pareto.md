@@ -2,6 +2,6 @@
 
 | Job / Group | Tasks | Passed | Resolve Rate | Avg Cost (USD) | KV Cache Hit |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| G2-prism-bench | 3 | 3 | 100.0% | $0.0062 | 87.9% |
-| G3-prism-bench | 3 | 3 | 100.0% | $0.0036 | 89.6% |
-| G3A-prism-bench | 3 | 3 | 100.0% | $0.0106 | 82.8% |
+| G2-prism-10task | 10 | 8 | 80.0% | $0.0041 | 92.0% |
+| G3-prism-10task | 10 | 9 | 90.0% | $0.0108 | 91.4% |
+| G3-prism-10task-v042 | 10 | 8 | 80.0% | $0.0121 | 91.9% |

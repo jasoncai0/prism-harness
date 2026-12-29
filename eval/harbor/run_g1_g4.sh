@@ -20,6 +20,9 @@ export PYTHONPATH="."
 echo "=== Running G1: Baseline (mini-swe-agent + DeepSeek) ==="
 "$HARBOR" run -d "$DATASET" -a mini-swe-agent -m deepseek/deepseek-chat -l "$LIMIT" -n 2 -o "$JOBS_DIR" --job-name "G1-mini-swe-deepseek" || true
 
+echo "=== Running DSH: DeepSeek Harness (official single-model reference) ==="
+"$HARBOR" run -d "$DATASET" -a deepseek-harness -m deepseek/deepseek-chat -l "$LIMIT" -n 2 -o "$JOBS_DIR" --job-name "DSH-deepseek-harness" || true
+
 echo "=== Running G2: Prism Single-Model (DeepSeek + Prism Harness) ==="
 "$HARBOR" run -d "$DATASET" -a eval.harbor.prism_agent:PrismG2Agent -l "$LIMIT" -n 2 -o "$JOBS_DIR" --job-name "G2-prism-single" || true
 
