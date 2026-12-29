@@ -80,6 +80,26 @@ export class TaskLedger {
     return out;
   }
 
+  /**
+   * Renders a compact, human-readable telemetry summary suitable for logs/CLI output.
+   * Includes total USD, elapsed seconds, and per-provider calls + KV cache hit percentage
+   * (only providers with calls > 0 are listed).
+   */
+  formatTelemetrySummary(): string {
+    const lines: string[] = [
+      `total_usd=$${this.totalUsd.toFixed(4)}`,
+      `elapsed_sec=${this.elapsedSec.toFixed(1)}s`,
+    ];
+    const summary = this.kvCacheSummary;
+    for (const provider of ["deepseek", "glm", "kimi"] as ProviderId[]) {
+      const s = summary[provider];
+      if (s.calls > 0) {
+        lines.push(`  ${provider}: calls=${s.calls} kv_hit=${(s.hitRate * 100).toFixed(1)}%`);
+      }
+    }
+    return lines.join("\n");
+  }
+
   checkCircuitBreakers(): TripReason {
     if (this.totalUsd >= this.limits.maxUsdPerTask) {
       return {

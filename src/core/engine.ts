@@ -7,15 +7,28 @@ import type { ProviderAdapter } from "../providers/types.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { isWriteLevel, repairAndParseToolArgs, type ToolExecutionContext } from "../tools/types.js";
 import { LaneContext } from "./context.js";
+import {
+  countWorkspaceSourceFiles,
+  DEFAULT_GATING_POLICY,
+  inspectGitDiffStats,
+  type GatingDecisions,
+  type GatingPolicy,
+} from "./gating.js";
 import type { CriticReport, HandoffPacket, ProviderId, ThinkingBudget } from "./ir.js";
 import { TaskLedger } from "./ledger.js";
 import { PrismStateStore } from "./state.js";
+
+export type { GatingDecisions, GatingPolicy } from "./gating.js";
+export { countWorkspaceSourceFiles, DEFAULT_GATING_POLICY, inspectGitDiffStats } from "./gating.js";
 
 export interface RunTaskOptions {
   task: string;
   hardConstraints?: string[];
   enableExploreSubAgent?: boolean;
   enableCriticReview?: boolean;
+  /** Bypass complexity/risk gates and force sub-agents when set to true */
+  forceSubAgents?: boolean;
+  gatingPolicy?: Partial<GatingPolicy>;
   maxMainTurns?: number;
   thinkingBudget?: ThinkingBudget;
   signal?: AbortSignal;
@@ -26,6 +39,7 @@ export interface RunTaskResult {
   sessionId: string;
   finalOutput: string;
   criticReports: CriticReport[];
+  gating: GatingDecisions;
   totalUsd: number;
   elapsedSec: number;
   kvCacheSummary: TaskLedger["kvCacheSummary"];
@@ -74,16 +88,52 @@ export class PrismEngine {
       fileHashes,
     };
 
-    // Optional Phase A: Isolated Kimi Exploration Sub-Agent (clean window, L0 read-only)
+    const policy: GatingPolicy = { ...DEFAULT_GATING_POLICY, ...(opts.gatingPolicy ?? {}) };
+    const workspaceFileCount = countWorkspaceSourceFiles(this.config.workspaceDir);
+    const multimodalCue = /\b(ui|screenshot|figma|css|layout|visual|frontend|页面|截图)\b/i.test(opts.task);
+    const shouldExplore =
+      Boolean(opts.enableExploreSubAgent) &&
+      this.adapters.kimi.isConfigured() &&
+      (Boolean(opts.forceSubAgents) || workspaceFileCount >= policy.minFilesForExplore || multimodalCue);
+
+    const exploreReason = !opts.enableExploreSubAgent
+      ? "disabled"
+      : !this.adapters.kimi.isConfigured()
+        ? "kimi_unconfigured"
+        : shouldExplore
+          ? opts.forceSubAgents
+            ? "forced"
+            : multimodalCue
+              ? "multimodal_cue"
+              : `large_repo(files=${workspaceFileCount}>=${policy.minFilesForExplore})`
+          : `skipped_small_repo(files=${workspaceFileCount}<${policy.minFilesForExplore})`;
+
+    const gating: GatingDecisions = {
+      workspaceFileCount,
+      exploreTriggered: shouldExplore,
+      exploreReason,
+      criticTriggered: false,
+      criticReason: opts.enableCriticReview ? "pending" : "disabled",
+    };
+
+    // Optional Phase A: Isolated Kimi Exploration Sub-Agent (gated by repo size / multimodal cue)
     let explorePointers = "";
-    if (opts.enableExploreSubAgent && this.adapters.kimi.isConfigured()) {
-      log("[explore:kimi] Starting isolated repository exploration...");
-      explorePointers = await this.runExploreSubAgent(sessionId, opts.task, toolCtx, ledger, opts.signal);
-      this.store.appendBlackboard({
-        trustLevel: "untrusted_data",
-        source: "kimi:explore",
-        payload: explorePointers,
-      });
+    if (shouldExplore) {
+      log(`[explore:kimi] Starting isolated repository exploration (${exploreReason})...`);
+      try {
+        explorePointers = await this.runExploreSubAgent(sessionId, opts.task, toolCtx, ledger, opts.signal);
+        this.store.appendBlackboard({
+          trustLevel: "untrusted_data",
+          source: "kimi:explore",
+          payload: explorePointers,
+        });
+      } catch (err) {
+        const msg = (err as Error).message;
+        log(`[explore:kimi] DEGRADED (non-fatal): ${msg.slice(0, 180)} — proceeding directly on DeepSeek main lane.`);
+        this.store.logEvent(sessionId, "subagent_degraded", "explore", "kimi", { error: msg });
+      }
+    } else if (opts.enableExploreSubAgent) {
+      log(`[gate:explore] ${exploreReason} — zero cold-start overhead.`);
     }
 
     // Phase B: Lane-Sticky Main Execution Loop (DeepSeek)
@@ -102,6 +152,7 @@ export class PrismEngine {
 
     const criticReports: CriticReport[] = [];
     let criticRound = 0;
+    let doomLoopOccurred = false;
     let finalOutput = "";
     let trippedBreaker: string | undefined;
     const maxTurns = opts.maxMainTurns ?? 20;
@@ -112,6 +163,7 @@ export class PrismEngine {
         trippedBreaker = `${check.code}: ${check.detail}`;
         log(`[breaker] ${trippedBreaker}`);
         if (check.code === "DOOM_LOOP_ERROR") {
+          doomLoopOccurred = true;
           const packet: HandoffPacket = {
             goalAndAcceptance: [opts.task],
             hardConstraints: opts.hardConstraints ?? [],
@@ -198,9 +250,22 @@ export class PrismEngine {
         continue;
       }
 
-      // Main model claims completion -> optionally run Heterogeneous Critic Gate (GLM)
+      // Main model claims completion -> Risk-Gated Heterogeneous Critic (GLM)
       finalOutput = res.content;
       if (opts.enableCriticReview && criticRound < this.config.maxCriticRounds) {
+        const diffStats = inspectGitDiffStats(this.config.workspaceDir);
+        const meetsRiskGate =
+          Boolean(opts.forceSubAgents) ||
+          doomLoopOccurred ||
+          diffStats.changedFiles >= policy.minChangedFilesForCritic ||
+          diffStats.changedLines >= policy.minChangedLinesForCritic;
+
+        if (!meetsRiskGate) {
+          gating.criticReason = `skipped_low_risk(files=${diffStats.changedFiles}<${policy.minChangedFilesForCritic},lines=${diffStats.changedLines}<${policy.minChangedLinesForCritic})`;
+          log(`[gate:critic] ${gating.criticReason} — zero critic overhead.`);
+          break;
+        }
+
         const criticAdapter = this.adapters.glm.isConfigured()
           ? this.adapters.glm
           : this.adapters.kimi.isConfigured()
@@ -208,20 +273,32 @@ export class PrismEngine {
             : null;
 
         if (criticAdapter) {
+          gating.criticTriggered = true;
+          gating.criticReason = opts.forceSubAgents
+            ? "forced"
+            : doomLoopOccurred
+              ? "doom_loop_escalation"
+              : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
           criticRound += 1;
-          log(`[critic:${criticAdapter.id}] Running independent diff review (round ${criticRound}/${this.config.maxCriticRounds})...`);
-          const report = await this.runCriticSubAgent(sessionId, criticAdapter, opts.task, finalOutput, ledger, opts.signal);
-          criticReports.push(report);
+          log(`[critic:${criticAdapter.id}] Running independent diff review (${gating.criticReason}, round ${criticRound}/${this.config.maxCriticRounds})...`);
+          try {
+            const report = await this.runCriticSubAgent(sessionId, criticAdapter, opts.task, finalOutput, ledger, opts.signal);
+            criticReports.push(report);
 
-          const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
-          if (report.verdict === "request_changes" && actionable.length > 0) {
-            log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
-            mainCtx.appendTailNotice(
-              `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
-            );
-            continue;
+            const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
+            if (report.verdict === "request_changes" && actionable.length > 0) {
+              log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
+              mainCtx.appendTailNotice(
+                `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
+              );
+              continue;
+            }
+            log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
+          } catch (err) {
+            const msg = (err as Error).message;
+            log(`[critic:${criticAdapter.id}] DEGRADED (non-fatal): ${msg.slice(0, 180)}`);
+            this.store.logEvent(sessionId, "subagent_degraded", "critic", criticAdapter.id, { error: msg });
           }
-          log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
         }
       }
       break;
@@ -231,6 +308,7 @@ export class PrismEngine {
       sessionId,
       finalOutput,
       criticReports,
+      gating,
       totalUsd: ledger.totalUsd,
       elapsedSec: ledger.elapsedSec,
       kvCacheSummary: ledger.kvCacheSummary,
@@ -254,10 +332,10 @@ export class PrismEngine {
     );
     ctx.append({
       role: "user",
-      content: `Map the exact files, symbols, and line numbers relevant to this task:\n${task}`,
+      content: `Map the exact files, symbols, and line numbers relevant to this task in AT MOST 2 turns (batch tool calls if needed):\n${task}`,
     });
 
-    for (let step = 0; step < 5; step++) {
+    for (let step = 0; step < 2; step++) {
       const res = await adapter.complete({
         lane: "explore",
         messages: ctx.getMessages(),

@@ -1,8 +1,10 @@
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LaneContext } from "../src/core/context.js";
+import { countWorkspaceSourceFiles, inspectGitDiffStats } from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
 import { toWireMessages, toWireTools } from "../src/providers/openai-compat.js";
 import { editFileTool, readFileTool } from "../src/tools/fs-edit.js";
@@ -117,6 +119,73 @@ describe("Ledger & Triple Hard Circuit Breakers", () => {
     if (budgetTrip.tripped) expect(budgetTrip.code).toBe("BUDGET_EXCEEDED");
     expect(ledger.kvCacheSummary.deepseek.hitRate).toBeCloseTo(0.9);
   });
+
+  it("formats a telemetry summary with per-provider calls and KV hit percentage", () => {
+    const ledger = new TaskLedger({
+      maxUsdPerTask: 100,
+      maxWallClockSec: 600,
+      maxIdenticalErrorStreak: 3,
+      maxReadOnlyStreak: 8,
+    });
+    ledger.recordUsage({
+      provider: "deepseek",
+      model: "deepseek-chat",
+      inputTokens: 10000,
+      cachedInputTokens: 9000,
+      outputTokens: 500,
+      ttftMs: 200,
+      totalMs: 800,
+      estimatedUsd: 0.6,
+      serverReportedUsage: true,
+    });
+    ledger.recordUsage({
+      provider: "deepseek",
+      model: "deepseek-chat",
+      inputTokens: 10000,
+      cachedInputTokens: 5000,
+      outputTokens: 300,
+      ttftMs: 150,
+      totalMs: 700,
+      estimatedUsd: 0.4,
+      serverReportedUsage: true,
+    });
+    ledger.recordUsage({
+      provider: "kimi",
+      model: "moonshot-v1",
+      inputTokens: 2000,
+      cachedInputTokens: 500,
+      outputTokens: 100,
+      ttftMs: 300,
+      totalMs: 900,
+      estimatedUsd: 0.1,
+      serverReportedUsage: true,
+    });
+
+    const summary = ledger.formatTelemetrySummary();
+    const lines = summary.split("\n");
+
+    expect(lines[0]).toBe("total_usd=$1.1000");
+    expect(lines[1]).toMatch(/^elapsed_sec=\d+(\.\d+)?s$/);
+    // Per-provider lines: deepseek (2 calls, 14000 cached / 20000 in = 70.0%), kimi (1 call, 500/2000 = 25.0%)
+    expect(summary).toContain("  deepseek: calls=2 kv_hit=70.0%");
+    expect(summary).toContain("  kimi: calls=1 kv_hit=25.0%");
+    // Providers with zero calls must be omitted.
+    expect(summary).not.toContain("glm");
+    expect(lines).toHaveLength(4);
+  });
+
+  it("formats a telemetry summary with no usage records (no provider lines)", () => {
+    const ledger = new TaskLedger({
+      maxUsdPerTask: 100,
+      maxWallClockSec: 600,
+      maxIdenticalErrorStreak: 3,
+      maxReadOnlyStreak: 8,
+    });
+    const lines = ledger.formatTelemetrySummary().split("\n");
+    expect(lines[0]).toBe("total_usd=$0.0000");
+    expect(lines[1]).toMatch(/^elapsed_sec=\d+(\.\d+)?s$/);
+    expect(lines).toHaveLength(2);
+  });
 });
 
 describe("Deterministic Tools & Side-Effect Guards", () => {
@@ -166,5 +235,32 @@ describe("Deterministic Tools & Side-Effect Guards", () => {
     const longLog = `${"PASS line\n".repeat(1000)}FINAL_FAIL: AssertionError at line 42`;
     const truncated = smartTruncateOutput(longLog, 500);
     expect(truncated).toContain("FINAL_FAIL: AssertionError at line 42");
+  });
+
+  it("computes workspace file count and git diff stats for complexity/risk gating", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-gate-"));
+    fs.mkdirSync(path.join(tmpDir, "node_modules"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "node_modules/ignored.js"), "x", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "a.ts"), "const a = 1;\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "b.ts"), "const b = 1;\n", "utf8");
+    expect(countWorkspaceSourceFiles(tmpDir)).toBe(2);
+
+    execSync("git init -b main && git add -A && git commit -m 'init'", {
+      cwd: tmpDir,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@local",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@local",
+      },
+    });
+    fs.writeFileSync(path.join(tmpDir, "a.ts"), "const a = 2;\nconst a2 = 3;\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "b.ts"), "const b = 2;\n", "utf8");
+    const stats = inspectGitDiffStats(tmpDir);
+    expect(stats.changedFiles).toBe(2);
+    expect(stats.changedLines).toBeGreaterThanOrEqual(4);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

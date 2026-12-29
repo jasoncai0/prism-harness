@@ -1,0 +1,74 @@
+[
+  {
+    "group": "G2_SINGLE_PRISM",
+    "taskId": "T1-ttl-lru-cache",
+    "passed": true,
+    "usd": 0.0066208199999999995,
+    "elapsedSec": 16.796,
+    "deepseekKvHitRate": 0.9256904334320245,
+    "diffLines": 29,
+    "criticRounds": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false
+  },
+  {
+    "group": "G3_CROSS_MODEL",
+    "taskId": "T1-ttl-lru-cache",
+    "passed": true,
+    "usd": 0.005576060000000001,
+    "elapsedSec": 14.8,
+    "deepseekKvHitRate": 0.9090909090909091,
+    "diffLines": 32,
+    "criticRounds": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false
+  },
+  {
+    "group": "G2_SINGLE_PRISM",
+    "taskId": "T2-semver-range",
+    "passed": true,
+    "usd": 0.0022552200000000005,
+    "elapsedSec": 6.477,
+    "deepseekKvHitRate": 0.9082106893880713,
+    "diffLines": 66,
+    "criticRounds": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false
+  },
+  {
+    "group": "G3_CROSS_MODEL",
+    "taskId": "T2-semver-range",
+    "passed": true,
+    "usd": 0.011557730000000002,
+    "elapsedSec": 32.769,
+    "deepseekKvHitRate": 0.928129665173811,
+    "diffLines": 127,
+    "criticRounds": 1,
+    "exploreTriggered": false,
+    "criticTriggered": true
+  },
+  {
+    "group": "G2_SINGLE_PRISM",
+    "taskId": "T3-multi-file-queue",
+    "passed": true,
+    "usd": 0.005337710000000001,
+    "elapsedSec": 12.935,
+    "deepseekKvHitRate": 0.8483410383340834,
+    "diffLines": 31,
+    "criticRounds": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false
+  },
+  {
+    "group": "G3_CROSS_MODEL",
+    "taskId": "T3-multi-file-queue",
+    "passed": true,
+    "usd": 0.007837990000000001,
+    "elapsedSec": 16.907,
+    "deepseekKvHitRate": 0.9208168210616654,
+    "diffLines": 41,
+    "criticRounds": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false
+  }
+]

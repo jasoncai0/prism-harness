@@ -45,10 +45,11 @@ async function runSmokeTest(): Promise<void> {
 async function runCliTask(args: string[]): Promise<void> {
   const enableCritic = args.includes("--critic");
   const enableExplore = args.includes("--explore");
+  const forceSubAgents = args.includes("--force-subagents");
   const task = args.filter((a) => !a.startsWith("--")).join(" ").trim();
 
   if (!task) {
-    console.error('Usage: prism run "<task description>" [--explore] [--critic]');
+    console.error('Usage: prism run "<task description>" [--explore] [--critic] [--force-subagents]');
     process.exit(1);
   }
 
@@ -66,6 +67,7 @@ async function runCliTask(args: string[]): Promise<void> {
       task,
       enableExploreSubAgent: enableExplore,
       enableCriticReview: enableCritic,
+      forceSubAgents,
       signal: ac.signal,
       onLog: (line) => console.error(line),
     });
@@ -74,6 +76,9 @@ async function runCliTask(args: string[]): Promise<void> {
     console.log(result.finalOutput);
     console.log("\n=== TELEMETRY ===");
     console.log(`session=${result.sessionId} usd=$${result.totalUsd.toFixed(4)} elapsed=${result.elapsedSec.toFixed(1)}s`);
+    console.log(
+      `  gating: repo_files=${result.gating.workspaceFileCount} explore=${result.gating.exploreTriggered}(${result.gating.exploreReason}) critic=${result.gating.criticTriggered}(${result.gating.criticReason})`
+    );
     for (const [provider, s] of Object.entries(result.kvCacheSummary)) {
       if (s.calls > 0) {
         console.log(

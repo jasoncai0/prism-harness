@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "tsx src/index.ts smoke"
+    "smoke": "tsx src/index.ts smoke",
+    "eval:ablation": "tsx eval/run-ablation.ts"
   },
   "engines": {
     "node": ">=22.0.0"
