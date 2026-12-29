@@ -1,0 +1,28 @@
+{
+  "name": "prism-harness",
+  "version": "0.1.0",
+  "description": "Cross-Model Coding Agent Harness (DeepSeek + Zhipu GLM + Kimi) with Lane-Sticky KV Cache preservation, isolated sub-agents, and deterministic tool/sandbox gates.",
+  "type": "module",
+  "bin": {
+    "prism": "./dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke": "tsx src/index.ts smoke"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
