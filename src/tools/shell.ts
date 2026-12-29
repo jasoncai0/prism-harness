@@ -60,6 +60,7 @@ export const runShellTool: ToolHandler = {
     }
 
     const timeoutMs = Math.min(300, Math.max(5, Number(args.timeout_sec ?? 60))) * 1000;
+    const silentTimeoutMs = Math.min(timeoutMs, 45_000);
 
     return new Promise<ToolExecutionResult>((resolve) => {
       const child = spawn("zsh", ["-c", command], {
@@ -97,19 +98,33 @@ export const runShellTool: ToolHandler = {
       };
 
       const timer = setTimeout(() => killProcessGroup(`Timeout after ${timeoutMs / 1000}s`), timeoutMs);
+      let silentTimer = setTimeout(
+        () => killProcessGroup(`Silent hang detected (no output for ${silentTimeoutMs / 1000}s)`),
+        silentTimeoutMs
+      );
+      const resetSilentTimer = () => {
+        clearTimeout(silentTimer);
+        silentTimer = setTimeout(
+          () => killProcessGroup(`Silent hang detected (no output for ${silentTimeoutMs / 1000}s)`),
+          silentTimeoutMs
+        );
+      };
       const onAbort = () => killProcessGroup("Cancelled by abort signal");
       ctx.signal?.addEventListener("abort", onAbort, { once: true });
 
       child.stdout?.on("data", (chunk: Buffer) => {
+        resetSilentTimer();
         output += chunk.toString("utf8");
       });
       child.stderr?.on("data", (chunk: Buffer) => {
+        resetSilentTimer();
         output += chunk.toString("utf8");
       });
 
       child.on("close", (code) => {
         finished = true;
         clearTimeout(timer);
+        clearTimeout(silentTimer);
         ctx.signal?.removeEventListener("abort", onAbort);
         const exitCode = code ?? (killedReason ? 124 : 1);
         const prefix = killedReason ? `[KILLED: ${killedReason}] ` : "";
@@ -124,6 +139,7 @@ export const runShellTool: ToolHandler = {
       child.on("error", (err) => {
         finished = true;
         clearTimeout(timer);
+        clearTimeout(silentTimer);
         ctx.signal?.removeEventListener("abort", onAbort);
         resolve({
           isError: true,

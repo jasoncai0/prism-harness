@@ -5,16 +5,22 @@ export interface ContextOptions {
   recentVerbatimCount?: number;
   /** Tool outputs larger than this char threshold get pointer-masked once older than recentVerbatimCount */
   maskThresholdChars?: number;
+  /** Hysteresis high watermark: only trigger masking when approximateChars exceeds this */
+  highWatermarkChars?: number;
+  /** Hysteresis low watermark: stop masking once approximateChars drops below this */
+  lowWatermarkChars?: number;
+  /** Minimum turns between consecutive masking passes so KV Cache stays warm */
+  maskCooldownTurns?: number;
 }
 
 /**
- * KV-Cache Friendly Context Manager (D7 + Optimization 5 & 6).
+ * KV-Cache Friendly Context Manager (V0.2 Hysteresis Edition).
  *
  * Guarantees:
  * 1. Message[0] is a 100% immutable static system prefix (never contains timestamps or dynamic state).
  * 2. Pinned State Block (hard constraints & ruled-out hypotheses) is never lost during masking/reset.
- * 3. Dynamic notices (external file edits, reminders) are strictly appended to the tail.
- * 4. Context Poisoning Reset discards failed retry noise and restarts cleanly from a HandoffPacket.
+ * 3. Hysteresis Observation Masking (high/low watermarks + turn cooldown) prevents per-turn prefix thrashing.
+ * 4. Cancel-safe dangling tool_call healing + Context Poisoning checkpoint reset.
  */
 export class LaneContext {
   private readonly staticSystemPrompt: string;
@@ -22,6 +28,10 @@ export class LaneContext {
   private messages: CanonicalMessage[] = [];
   private readonly recentVerbatimCount: number;
   private readonly maskThresholdChars: number;
+  private readonly highWatermarkChars: number;
+  private readonly lowWatermarkChars: number;
+  private readonly maskCooldownTurns: number;
+  private lastMaskTurn = -999;
 
   constructor(
     public readonly lane: LaneRole,
@@ -34,8 +44,10 @@ export class LaneContext {
     this.pinnedConstraints = [...pinnedConstraints];
     this.recentVerbatimCount = opts.recentVerbatimCount ?? 6;
     this.maskThresholdChars = opts.maskThresholdChars ?? 2500;
+    this.highWatermarkChars = opts.highWatermarkChars ?? 90_000;
+    this.lowWatermarkChars = opts.lowWatermarkChars ?? 45_000;
+    this.maskCooldownTurns = opts.maskCooldownTurns ?? 5;
 
-    // Immutable index-0 system message
     this.messages.push({
       role: "system",
       content: this.buildImmutableSystemPrompt(),
@@ -56,9 +68,6 @@ export class LaneContext {
     });
   }
 
-  /**
-   * Append volatile notice at the tail only (never mutate prefix).
-   */
   appendTailNotice(notice: string): void {
     this.append({
       role: "user",
@@ -66,11 +75,6 @@ export class LaneContext {
     });
   }
 
-  /**
-   * Cancel-safe state recovery: if the last assistant message had tool_calls without matching
-   * tool_results (e.g. Ctrl+C / timeout), synthesize cancelled tool_result messages so the next
-   * API call never fails with HTTP 400.
-   */
   healDanglingToolCalls(): number {
     const answered = new Set<string>();
     for (const m of this.messages) {
@@ -102,29 +106,34 @@ export class LaneContext {
   }
 
   /**
-   * Observation Masking: replaces old oversized tool outputs with compact pointer placeholders
-   * while preserving recent turns verbatim. Call only when context budget requires pruning.
+   * Hysteresis Observation Masking (fixes V0.1 P0 #2):
+   * Only fires when approximateChars >= highWatermarkChars AND cooldown has elapsed,
+   * masking oldest oversized observations down to lowWatermarkChars in one batch.
    */
-  applyObservationMasking(): number {
+  applyHysteresisMasking(currentTurn: number): number {
+    if (this.approximateChars < this.highWatermarkChars) return 0;
+    if (currentTurn - this.lastMaskTurn < this.maskCooldownTurns) return 0;
+
     const cutoff = Math.max(1, this.messages.length - this.recentVerbatimCount);
     let maskedCount = 0;
     for (let i = 1; i < cutoff; i++) {
+      if (this.approximateChars <= this.lowWatermarkChars) break;
       const m = this.messages[i];
       if (m.role === "tool" && !m.masked && m.content.length > this.maskThresholdChars) {
-        const firstLine = m.content.split("\n")[0]?.slice(0, 140) ?? "";
-        const lastLine = m.content.split("\n").slice(-1)[0]?.slice(0, 140) ?? "";
-        m.content = `[OBSERVATION_MASKED tool=${m.toolName ?? "unknown"} original_chars=${m.content.length}]\nhead: ${firstLine}\ntail: ${lastLine}\n(Re-read the file or re-run the tool if you need full details.)`;
+        const lines = m.content.split("\n");
+        const firstLine = lines[0]?.slice(0, 140) ?? "";
+        const lastLine = lines[lines.length - 1]?.slice(0, 140) ?? "";
+        m.content = `[OBSERVATION_MASKED tool=${m.toolName ?? "unknown"} original_chars=${m.content.length}]\nhead: ${firstLine}\ntail: ${lastLine}\n(Re-read or re-run if full details are needed.)`;
         m.masked = true;
         maskedCount += 1;
       }
     }
+    if (maskedCount > 0) {
+      this.lastMaskTurn = currentTurn;
+    }
     return maskedCount;
   }
 
-  /**
-   * Context Poisoning Breaker: intentionally drops stale failed retry history and restarts
-   * from a clean structured HandoffPacket while retaining the immutable static prefix.
-   */
   resetFromCheckpoint(packet: HandoffPacket, reason: string): void {
     const systemMsg = this.messages[0];
     this.messages = [systemMsg];
@@ -137,6 +146,12 @@ export class LaneContext {
         JSON.stringify(packet, null, 2),
       ].join("\n"),
     });
+  }
+
+  /** Restore persisted messages for `prism resume <sessionId>` while keeping immutable prefix */
+  restoreMessages(saved: CanonicalMessage[]): void {
+    if (saved.length === 0) return;
+    this.messages = [this.messages[0], ...saved.filter((m) => m.role !== "system")];
   }
 
   getMessages(): CanonicalMessage[] {

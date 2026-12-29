@@ -10,9 +10,11 @@ import { PriorityRateLimiter, type ProviderAdapter, type ProviderRequest, type P
  */
 export class KimiAdapter implements ProviderAdapter {
   readonly id = "kimi" as const;
-  private readonly limiter = new PriorityRateLimiter(3);
+  private readonly limiter: PriorityRateLimiter;
 
-  constructor(private readonly config: ProviderConfig) {}
+  constructor(private readonly config: ProviderConfig) {
+    this.limiter = new PriorityRateLimiter(2, config.maxRpm);
+  }
 
   get model(): string {
     return this.config.model;

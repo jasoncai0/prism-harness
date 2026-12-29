@@ -5,9 +5,9 @@ import path from "node:path";
 export interface GatingPolicy {
   /** Only dispatch Kimi Explore if workspace has at least this many source files */
   minFilesForExplore: number;
-  /** Only dispatch GLM Critic if diff touches at least this many files */
+  /** Only dispatch GLM Critic if diff (tracked + untracked) touches at least this many files */
   minChangedFilesForCritic: number;
-  /** Or if diff adds/deletes at least this many lines */
+  /** Or if diff (tracked + untracked) adds/deletes at least this many lines */
   minChangedLinesForCritic: number;
 }
 
@@ -50,22 +50,61 @@ export function countWorkspaceSourceFiles(rootDir: string, cap = 500): number {
   return count;
 }
 
-export function inspectGitDiffStats(workspaceDir: string): { changedFiles: number; changedLines: number } {
+export function listUntrackedFiles(workspaceDir: string): string[] {
+  try {
+    const out = execSync("git status --porcelain", { cwd: workspaceDir, encoding: "utf8", timeout: 5000 });
+    const files: string[] = [];
+    for (const raw of out.split("\n")) {
+      if (!raw.startsWith("?? ")) continue;
+      const rel = raw.slice(3).trim().replace(/^"|"$/g, "");
+      if (!rel || rel.startsWith(".prism/")) continue;
+      files.push(rel);
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Counts BOTH tracked git diff changes AND newly created untracked files
+ * (fixes V0.1 P0 #1 where brand-new files were invisible to `git diff --numstat`).
+ */
+export function inspectGitDiffStats(workspaceDir: string): {
+  changedFiles: number;
+  changedLines: number;
+  untrackedFiles: string[];
+} {
+  let changedFiles = 0;
+  let changedLines = 0;
+
   try {
     const out = execSync("git diff --numstat", { cwd: workspaceDir, encoding: "utf8", timeout: 5000 }).trim();
-    if (!out) return { changedFiles: 0, changedLines: 0 };
-    let changedFiles = 0;
-    let changedLines = 0;
-    for (const line of out.split("\n")) {
-      const parts = line.split("\t");
-      if (parts.length < 3) continue;
-      changedFiles += 1;
-      const added = Number(parts[0]) || 0;
-      const deleted = Number(parts[1]) || 0;
-      changedLines += added + deleted;
+    if (out) {
+      for (const line of out.split("\n")) {
+        const parts = line.split("\t");
+        if (parts.length < 3) continue;
+        changedFiles += 1;
+        changedLines += (Number(parts[0]) || 0) + (Number(parts[1]) || 0);
+      }
     }
-    return { changedFiles, changedLines };
   } catch {
-    return { changedFiles: 0, changedLines: 0 };
+    // non-git workspace
   }
+
+  const untrackedFiles = listUntrackedFiles(workspaceDir);
+  for (const rel of untrackedFiles) {
+    const abs = path.join(workspaceDir, rel);
+    try {
+      const stat = fs.statSync(abs);
+      if (!stat.isFile() || stat.size > 512 * 1024) continue;
+      changedFiles += 1;
+      const content = fs.readFileSync(abs, "utf8");
+      changedLines += content.split("\n").length;
+    } catch {
+      // ignore disappeared temp files
+    }
+  }
+
+  return { changedFiles, changedLines, untrackedFiles };
 }

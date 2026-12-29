@@ -68,7 +68,7 @@ export function loadConfig(workspaceDir = process.cwd(), envPath?: string): Pris
         apiKey: process.env.KIMI_API_KEY ?? "",
         baseUrl: (process.env.KIMI_BASE_URL ?? "https://api.moonshot.cn/v1").replace(/\/+$/, ""),
         model: process.env.KIMI_MODEL ?? "kimi-k3.2-flash",
-        maxRpm: 30,
+        maxRpm: Number(process.env.KIMI_MAX_RPM ?? "3"),
         pricing: {
           inputPerMillionUsd: 0.85,
           cachedInputPerMillionUsd: 0.2,

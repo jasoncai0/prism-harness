@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { loadConfig } from "./config.js";
+import { runBestOfN } from "./core/best-of-n.js";
 import { PrismEngine } from "./core/engine.js";
 import type { ProviderId } from "./core/ir.js";
 
@@ -42,32 +43,71 @@ async function runSmokeTest(): Promise<void> {
   engine.close();
 }
 
+function parseFlagValue(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx === -1 || idx + 1 >= args.length) return undefined;
+  return args[idx + 1];
+}
+
 async function runCliTask(args: string[]): Promise<void> {
   const enableCritic = args.includes("--critic");
   const enableExplore = args.includes("--explore");
   const forceSubAgents = args.includes("--force-subagents");
-  const task = args.filter((a) => !a.startsWith("--")).join(" ").trim();
+  const topology = args.includes("--scheme-a") ? "scheme_a" : "scheme_b";
+  const resumeSessionId = parseFlagValue(args, "--resume");
+  const bestOfNRaw = parseFlagValue(args, "--best-of-n");
+  const verifyCmd = parseFlagValue(args, "--verify");
+
+  const skipValues = new Set([resumeSessionId, bestOfNRaw, verifyCmd].filter(Boolean));
+  const task = args.filter((a) => !a.startsWith("--") && !skipValues.has(a)).join(" ").trim();
 
   if (!task) {
-    console.error('Usage: prism run "<task description>" [--explore] [--critic] [--force-subagents]');
+    console.error(
+      'Usage: prism run "<task>" [--explore] [--critic] [--force-subagents] [--scheme-a] [--resume <sessId>] [--best-of-n 2 --verify "npm test"]'
+    );
     process.exit(1);
   }
 
   const config = loadConfig(process.cwd());
-  const engine = new PrismEngine(config);
-
   const ac = new AbortController();
   process.on("SIGINT", () => {
     console.error("\n[SIGINT] Gracefully aborting current operation...");
     ac.abort();
   });
 
+  if (bestOfNRaw && verifyCmd) {
+    const n = Math.max(2, Math.min(4, Number(bestOfNRaw) || 2));
+    const bon = await runBestOfN(
+      config,
+      {
+        task,
+        topology,
+        enableExploreSubAgent: enableExplore,
+        enableCriticReview: enableCritic,
+        forceSubAgents,
+        signal: ac.signal,
+        onLog: (line) => console.error(line),
+      },
+      verifyCmd,
+      n
+    );
+    console.log("\n=== BEST-OF-N SUMMARY ===");
+    console.log(`winner=${bon.winnerIndex ?? "none"} total_usd=$${bon.totalUsd.toFixed(4)}`);
+    for (const c of bon.candidates) {
+      console.log(`  cand#${c.candidateId}: pass=${c.passedVerifier} diff=${c.diffLines}L usd=$${c.usd.toFixed(4)} time=${c.elapsedSec.toFixed(1)}s`);
+    }
+    return;
+  }
+
+  const engine = new PrismEngine(config);
   try {
     const result = await engine.runTask({
       task,
+      topology,
       enableExploreSubAgent: enableExplore,
       enableCriticReview: enableCritic,
       forceSubAgents,
+      resumeSessionId,
       signal: ac.signal,
       onLog: (line) => console.error(line),
     });
@@ -75,7 +115,7 @@ async function runCliTask(args: string[]): Promise<void> {
     console.log("\n=== FINAL OUTPUT ===\n");
     console.log(result.finalOutput);
     console.log("\n=== TELEMETRY ===");
-    console.log(`session=${result.sessionId} usd=$${result.totalUsd.toFixed(4)} elapsed=${result.elapsedSec.toFixed(1)}s`);
+    console.log(`session=${result.sessionId} topology=${result.topology} usd=$${result.totalUsd.toFixed(4)} elapsed=${result.elapsedSec.toFixed(1)}s`);
     console.log(
       `  gating: repo_files=${result.gating.workspaceFileCount} explore=${result.gating.exploreTriggered}(${result.gating.exploreReason}) critic=${result.gating.criticTriggered}(${result.gating.criticReason})`
     );
@@ -85,6 +125,9 @@ async function runCliTask(args: string[]): Promise<void> {
           `  ${provider}: calls=${s.calls} in=${s.inputTokens} cached=${s.cachedTokens} kv_hit=${(s.hitRate * 100).toFixed(1)}% usd=$${s.usd.toFixed(4)}`
         );
       }
+    }
+    if (result.strayUntrackedFiles.length > 0) {
+      console.log(`  stray_untracked=${result.strayUntrackedFiles.join(",")}`);
     }
     if (result.trippedBreaker) {
       console.log(`  breaker_tripped=${result.trippedBreaker}`);
@@ -101,10 +144,10 @@ async function main(): Promise<void> {
   } else if (cmd === "run") {
     await runCliTask(rest);
   } else {
-    console.log("Prism Cross-Model Coding Harness (DeepSeek + GLM + Kimi)");
+    console.log("Prism Cross-Model Coding Harness v0.4 (DeepSeek + GLM + Kimi)");
     console.log("Commands:");
-    console.log("  npm run smoke                      Verify connectivity, latency & usage across configured providers");
-    console.log('  npm run dev -- run "<task>" [--explore] [--critic]');
+    console.log("  npm run smoke");
+    console.log('  npm run dev -- run "<task>" [--explore] [--critic] [--scheme-a] [--resume <sessId>] [--best-of-n 2 --verify "<cmd>"]');
   }
 }
 

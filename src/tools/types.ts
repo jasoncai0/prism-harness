@@ -5,6 +5,8 @@ export interface ToolExecutionContext {
   signal?: AbortSignal;
   /** Tracks last observed file content hash to detect external user edits */
   fileHashes: Map<string, string>;
+  /** Stores original file contents prior to first L1 mutation for transactional rollback (V0.3) */
+  rollbackSnapshots?: Map<string, string | null>;
   /** Approval callback for L2 irreversible/external actions */
   approveL2?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
 }

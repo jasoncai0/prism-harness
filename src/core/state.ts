@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { BlackboardEntry, HandoffPacket, ProviderId, UsageStats } from "./ir.js";
+import type { BlackboardEntry, CanonicalMessage, HandoffPacket, ProviderId, UsageStats } from "./ir.js";
+
+export interface SavedSession {
+  sessionId: string;
+  task: string;
+  updatedAt: number;
+  messages: CanonicalMessage[];
+}
 
 /**
- * Persistent SQLite Event Log + Versioned Workspace File Blackboard (D7).
- * Uses Node 22/23 built-in `node:sqlite` (zero native C++ build friction).
+ * Persistent SQLite Event Log + Session Resume Store + Workspace File Blackboard (D7, V0.4).
  */
 export class PrismStateStore {
   private readonly prismDir: string;
@@ -42,6 +48,12 @@ export class PrismStateStore {
         total_ms INTEGER NOT NULL,
         estimated_usd REAL NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        task TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        messages_json TEXT NOT NULL
+      );
     `);
   }
 
@@ -69,6 +81,29 @@ export class PrismStateStore {
       stats.totalMs,
       stats.estimatedUsd
     );
+  }
+
+  saveSessionSnapshot(sessionId: string, task: string, messages: CanonicalMessage[]): void {
+    const stmt = this.db.prepare(
+      `INSERT INTO sessions (session_id, task, updated_at, messages_json)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET task=excluded.task, updated_at=excluded.updated_at, messages_json=excluded.messages_json`
+    );
+    stmt.run(sessionId, task, Date.now(), JSON.stringify(messages));
+  }
+
+  loadSessionSnapshot(sessionId: string): SavedSession | null {
+    const stmt = this.db.prepare(`SELECT session_id, task, updated_at, messages_json FROM sessions WHERE session_id = ?`);
+    const row = stmt.get(sessionId) as
+      | { session_id: string; task: string; updated_at: number; messages_json: string }
+      | undefined;
+    if (!row) return null;
+    return {
+      sessionId: row.session_id,
+      task: row.task,
+      updatedAt: row.updated_at,
+      messages: JSON.parse(row.messages_json) as CanonicalMessage[],
+    };
   }
 
   writeHandoff(packet: HandoffPacket): string {

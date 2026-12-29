@@ -1,7 +1,28 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { verifyFileSyntax } from "./syntax-outline.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolHandler } from "./types.js";
+
+function recordRollbackSnapshot(ctx: ToolExecutionContext, abs: string): void {
+  if (!ctx.rollbackSnapshots || ctx.rollbackSnapshots.has(abs)) return;
+  ctx.rollbackSnapshots.set(abs, fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : null);
+}
+
+export function rollbackWorkspaceSnapshots(ctx: ToolExecutionContext): number {
+  if (!ctx.rollbackSnapshots) return 0;
+  let restored = 0;
+  for (const [abs, prev] of ctx.rollbackSnapshots.entries()) {
+    if (prev === null) {
+      if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
+    } else {
+      fs.writeFileSync(abs, prev, "utf8");
+    }
+    restored += 1;
+  }
+  ctx.rollbackSnapshots.clear();
+  return restored;
+}
 
 function resolveInsideWorkspace(workspaceDir: string, targetPath: string): string {
   const abs = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(workspaceDir, targetPath);
@@ -103,14 +124,17 @@ export const editFileTool: ToolHandler = {
       // 1. Exact unique match
       const exactMatches = findAllIndices(current, target);
       if (exactMatches.length === 1) {
+        recordRollbackSnapshot(ctx, abs);
         const idx = exactMatches[0];
         const updated = current.slice(0, idx) + replacement + current.slice(idx + target.length);
         fs.writeFileSync(abs, updated, "utf8");
         ctx.fileHashes.set(abs, sha256(updated));
         const startLine = current.slice(0, idx).split("\n").length;
+        const syntax = verifyFileSyntax(abs, updated);
+        const syntaxNote = syntax.ok ? "" : `\n[SYNTAX_WARNING] ${syntax.error}`;
         return {
           isError: false,
-          content: `Edited ${path.relative(ctx.workspaceDir, abs)} at line ${startLine} (exact unique match, ${target.split("\n").length} -> ${replacement.split("\n").length} lines).`,
+          content: `Edited ${path.relative(ctx.workspaceDir, abs)} at line ${startLine} (exact unique match, ${target.split("\n").length} -> ${replacement.split("\n").length} lines).${syntaxNote}`,
         };
       }
       if (exactMatches.length > 1) {
@@ -136,6 +160,7 @@ export const editFileTool: ToolHandler = {
       }
 
       if (fuzzyStarts.length === 1) {
+        recordRollbackSnapshot(ctx, abs);
         const startIdx = fuzzyStarts[0];
         const nextLines = [
           ...fileLines.slice(0, startIdx),
@@ -145,9 +170,11 @@ export const editFileTool: ToolHandler = {
         const updated = nextLines.join("\n");
         fs.writeFileSync(abs, updated, "utf8");
         ctx.fileHashes.set(abs, sha256(updated));
+        const syntax = verifyFileSyntax(abs, updated);
+        const syntaxNote = syntax.ok ? "" : `\n[SYNTAX_WARNING] ${syntax.error}`;
         return {
           isError: false,
-          content: `Edited ${path.relative(ctx.workspaceDir, abs)} at line ${startIdx + 1} (unique fuzzy whitespace match, ${targetLines.length} -> ${replacement.split("\n").length} lines).`,
+          content: `Edited ${path.relative(ctx.workspaceDir, abs)} at line ${startIdx + 1} (unique fuzzy whitespace match, ${targetLines.length} -> ${replacement.split("\n").length} lines).${syntaxNote}`,
         };
       }
       if (fuzzyStarts.length > 1) {
@@ -185,12 +212,15 @@ export const writeFileTool: ToolHandler = {
     try {
       const abs = resolveInsideWorkspace(ctx.workspaceDir, String(args.path ?? ""));
       const content = String(args.content ?? "");
+      recordRollbackSnapshot(ctx, abs);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, content, "utf8");
       ctx.fileHashes.set(abs, sha256(content));
+      const syntax = verifyFileSyntax(abs, content);
+      const syntaxNote = syntax.ok ? "" : `\n[SYNTAX_WARNING] ${syntax.error}`;
       return {
         isError: false,
-        content: `Wrote ${path.relative(ctx.workspaceDir, abs)} (${content.split("\n").length} lines, ${content.length} chars).`,
+        content: `Wrote ${path.relative(ctx.workspaceDir, abs)} (${content.split("\n").length} lines, ${content.length} chars).${syntaxNote}`,
       };
     } catch (err) {
       return { isError: true, content: (err as Error).message };

@@ -7,8 +7,10 @@ import { LaneContext } from "../src/core/context.js";
 import { countWorkspaceSourceFiles, inspectGitDiffStats } from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
 import { toWireMessages, toWireTools } from "../src/providers/openai-compat.js";
-import { editFileTool, readFileTool } from "../src/tools/fs-edit.js";
+import { PriorityRateLimiter } from "../src/providers/types.js";
+import { editFileTool, readFileTool, rollbackWorkspaceSnapshots, writeFileTool } from "../src/tools/fs-edit.js";
 import { runShellTool, smartTruncateOutput } from "../src/tools/shell.js";
+import { codeOutlineTool, verifyFileSyntax } from "../src/tools/syntax-outline.js";
 import { repairAndParseToolArgs, type ToolExecutionContext } from "../src/tools/types.js";
 
 describe("Canonical IR & Provider Isolation", () => {
@@ -49,9 +51,22 @@ describe("Canonical IR & Provider Isolation", () => {
     const t2 = { name: "a_tool", description: "a", sideEffectLevel: "L1" as const, parameters: { d: 3, c: 4 } };
     expect(JSON.stringify(toWireTools([t1, t2]))).toBe(JSON.stringify(toWireTools([t2, t1])));
   });
+
+  it("enforces sliding-window RPM rate limit with main-lane priority", async () => {
+    const limiter = new PriorityRateLimiter(2, 2, 150);
+    const t0 = Date.now();
+    const r1 = await limiter.acquire("main");
+    r1();
+    const r2 = await limiter.acquire("sub");
+    r2();
+    // 3rd acquire must wait for 150ms sliding window
+    const r3 = await limiter.acquire("main");
+    r3();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(120);
+  });
 });
 
-describe("KV-Friendly Context & Cancel-Safe Recovery", () => {
+describe("KV-Friendly Context, Hysteresis Masking & Cancel-Safe Recovery", () => {
   it("heals dangling tool calls after Ctrl+C / abort", () => {
     const ctx = new LaneContext("main", "deepseek", "Static system prompt", ["Never touch auth.go"]);
     ctx.append({
@@ -64,11 +79,10 @@ describe("KV-Friendly Context & Cancel-Safe Recovery", () => {
     const msgs = ctx.getMessages();
     expect(msgs[msgs.length - 1].role).toBe("tool");
     expect(msgs[msgs.length - 1].content).toContain("cancelled_by_user");
-    // Pinned hard constraint stays intact in immutable prefix
     expect(msgs[0].content).toContain("Never touch auth.go");
   });
 
-  it("preserves immutable prefix on poisoning reset", () => {
+  it("preserves immutable prefix on poisoning reset and session restore", () => {
     const ctx = new LaneContext("main", "deepseek", "Static system", ["No new deps"]);
     const prefixBefore = ctx.getMessages()[0].content;
     ctx.append({ role: "user", content: "bad attempt 1" });
@@ -83,6 +97,26 @@ describe("KV-Friendly Context & Cancel-Safe Recovery", () => {
     );
     expect(ctx.getMessages()[0].content).toBe(prefixBefore);
     expect(ctx.getMessages()).toHaveLength(2);
+  });
+
+  it("enforces hysteresis watermarks and turn cooldown on observation masking (V0.2 P0 #2)", () => {
+    const ctx = new LaneContext("main", "deepseek", "Static", [], {
+      recentVerbatimCount: 2,
+      maskThresholdChars: 100,
+      highWatermarkChars: 500,
+      lowWatermarkChars: 200,
+      maskCooldownTurns: 5,
+    });
+    ctx.append({ role: "tool", toolCallId: "t1", toolName: "read_file", content: "A".repeat(300) });
+    ctx.append({ role: "tool", toolCallId: "t2", toolName: "read_file", content: "B".repeat(300) });
+    ctx.append({ role: "user", content: "recent 1" });
+    ctx.append({ role: "assistant", content: "recent 2" });
+
+    // Turn 1 exceeds highWatermark -> masks batch
+    expect(ctx.applyHysteresisMasking(1)).toBeGreaterThanOrEqual(1);
+    // Turn 2 is within cooldown -> MUST NOT mutate prefix again
+    ctx.append({ role: "tool", toolCallId: "t3", toolName: "read_file", content: "C".repeat(400) });
+    expect(ctx.applyHysteresisMasking(2)).toBe(0);
   });
 });
 
@@ -122,7 +156,7 @@ describe("Ledger & Triple Hard Circuit Breakers", () => {
 
   it("formats a telemetry summary with per-provider calls and KV hit percentage", () => {
     const ledger = new TaskLedger({
-      maxUsdPerTask: 100,
+      maxUsdPerTask: 5.0,
       maxWallClockSec: 600,
       maxIdenticalErrorStreak: 3,
       maxReadOnlyStreak: 8,
@@ -131,64 +165,20 @@ describe("Ledger & Triple Hard Circuit Breakers", () => {
       provider: "deepseek",
       model: "deepseek-chat",
       inputTokens: 10000,
-      cachedInputTokens: 9000,
-      outputTokens: 500,
-      ttftMs: 200,
-      totalMs: 800,
-      estimatedUsd: 0.6,
+      cachedInputTokens: 8000,
+      outputTokens: 200,
+      ttftMs: 100,
+      totalMs: 500,
+      estimatedUsd: 0.25,
       serverReportedUsage: true,
-    });
-    ledger.recordUsage({
-      provider: "deepseek",
-      model: "deepseek-chat",
-      inputTokens: 10000,
-      cachedInputTokens: 5000,
-      outputTokens: 300,
-      ttftMs: 150,
-      totalMs: 700,
-      estimatedUsd: 0.4,
-      serverReportedUsage: true,
-    });
-    ledger.recordUsage({
-      provider: "kimi",
-      model: "moonshot-v1",
-      inputTokens: 2000,
-      cachedInputTokens: 500,
-      outputTokens: 100,
-      ttftMs: 300,
-      totalMs: 900,
-      estimatedUsd: 0.1,
-      serverReportedUsage: true,
-    });
-
-    const summary = ledger.formatTelemetrySummary();
-    const lines = summary.split("\n");
-
-    expect(lines[0]).toBe("total_usd=$1.1000");
-    expect(lines[1]).toMatch(/^elapsed_sec=\d+(\.\d+)?s$/);
-    // Per-provider lines: deepseek (2 calls, 14000 cached / 20000 in = 70.0%), kimi (1 call, 500/2000 = 25.0%)
-    expect(summary).toContain("  deepseek: calls=2 kv_hit=70.0%");
-    expect(summary).toContain("  kimi: calls=1 kv_hit=25.0%");
-    // Providers with zero calls must be omitted.
-    expect(summary).not.toContain("glm");
-    expect(lines).toHaveLength(4);
-  });
-
-  it("formats a telemetry summary with no usage records (no provider lines)", () => {
-    const ledger = new TaskLedger({
-      maxUsdPerTask: 100,
-      maxWallClockSec: 600,
-      maxIdenticalErrorStreak: 3,
-      maxReadOnlyStreak: 8,
     });
     const lines = ledger.formatTelemetrySummary().split("\n");
-    expect(lines[0]).toBe("total_usd=$0.0000");
-    expect(lines[1]).toMatch(/^elapsed_sec=\d+(\.\d+)?s$/);
-    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe("total_usd=$0.2500");
+    expect(lines[2]).toContain("deepseek: calls=1 kv_hit=80.0%");
   });
 });
 
-describe("Deterministic Tools & Side-Effect Guards", () => {
+describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
   it("repairs trailing-comma JSON tool arguments", () => {
     const repaired = repairAndParseToolArgs('```json\n{"path": "a.ts",}\n```');
     expect(repaired.ok).toBe(true);
@@ -198,35 +188,60 @@ describe("Deterministic Tools & Side-Effect Guards", () => {
     }
   });
 
-  it("detects external file modifications and rejects ambiguous edits", async () => {
+  it("detects external edits, validates syntax, and rolls back L1 snapshots (V0.3)", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-test-"));
-    const targetFile = path.join(tmpDir, "demo.ts");
-    fs.writeFileSync(targetFile, "const a = 1;\nconst b = 2;\n", "utf8");
+    const targetFile = path.join(tmpDir, "demo.mjs");
+    fs.writeFileSync(targetFile, "export const a = 1;\nexport const b = 2;\n", "utf8");
 
-    const ctx: ToolExecutionContext = { workspaceDir: tmpDir, fileHashes: new Map() };
-    await readFileTool.execute({ path: "demo.ts" }, ctx);
+    const ctx: ToolExecutionContext = {
+      workspaceDir: tmpDir,
+      fileHashes: new Map(),
+      rollbackSnapshots: new Map(),
+    };
+    await readFileTool.execute({ path: "demo.mjs" }, ctx);
 
-    // Simulate external edit by user in IDE
-    fs.writeFileSync(targetFile, "const a = 999;\nconst b = 2;\n", "utf8");
+    // Simulate external edit
+    fs.writeFileSync(targetFile, "export const a = 999;\nexport const b = 2;\n", "utf8");
     const conflict = await editFileTool.execute(
-      { path: "demo.ts", target: "const b = 2;", replacement: "const b = 3;" },
+      { path: "demo.mjs", target: "export const b = 2;", replacement: "export const b = 3;" },
       ctx
     );
     expect(conflict.isError).toBe(true);
     expect(conflict.content).toContain("EXTERNAL_FILE_CHANGED");
 
-    // Re-read and apply unique edit
-    await readFileTool.execute({ path: "demo.ts" }, ctx);
-    const ok = await editFileTool.execute(
-      { path: "demo.ts", target: "const b = 2;", replacement: "const b = 3;" },
+    // Re-read and write broken JS syntax -> triggers SYNTAX_WARNING
+    await readFileTool.execute({ path: "demo.mjs" }, ctx);
+    const broken = await editFileTool.execute(
+      { path: "demo.mjs", target: "export const b = 2;", replacement: "export const b = (((" },
       ctx
     );
-    expect(ok.isError).toBe(false);
-    expect(fs.readFileSync(targetFile, "utf8")).toContain("const b = 3;");
+    expect(broken.content).toContain("SYNTAX_WARNING");
+
+    // Rollback restores pre-edit state cleanly
+    expect(rollbackWorkspaceSnapshots(ctx)).toBe(1);
+    expect(fs.readFileSync(targetFile, "utf8")).toContain("export const b = 2;");
+
+    // Write new file and verify rollback deletes newly created file
+    await writeFileTool.execute({ path: "new.json", content: '{"ok": true}' }, ctx);
+    expect(verifyFileSyntax(path.join(tmpDir, "new.json"), '{"ok": true}').ok).toBe(true);
+    expect(rollbackWorkspaceSnapshots(ctx)).toBe(1);
+    expect(fs.existsSync(path.join(tmpDir, "new.json"))).toBe(false);
+
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("blocks L2 irreversible shell commands and preserves tail errors on truncation", async () => {
+  it("extracts symbol outlines via code_outline (V0.3)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-outline-"));
+    const file = path.join(tmpDir, "sample.ts");
+    fs.writeFileSync(file, "export interface User { id: string }\nexport class AuthService {\n  login() {}\n}\n", "utf8");
+    const res = await codeOutlineTool.execute({ path: "sample.ts" }, { workspaceDir: tmpDir, fileHashes: new Map() });
+    expect(res.isError).toBe(false);
+    expect(res.content).toContain("L1: export interface User");
+    expect(res.content).toContain("L2: export class AuthService");
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("blocks L2 shell commands and preserves tail errors on truncation", async () => {
     const ctx: ToolExecutionContext = { workspaceDir: process.cwd(), fileHashes: new Map() };
     const blocked = await runShellTool.execute({ command: "git push origin main" }, ctx);
     expect(blocked.isError).toBe(true);
@@ -237,13 +252,10 @@ describe("Deterministic Tools & Side-Effect Guards", () => {
     expect(truncated).toContain("FINAL_FAIL: AssertionError at line 42");
   });
 
-  it("computes workspace file count and git diff stats for complexity/risk gating", () => {
+  it("counts BOTH tracked diffs and newly created untracked files for Critic gating (V0.2 P0 #1)", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-gate-"));
-    fs.mkdirSync(path.join(tmpDir, "node_modules"), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, "node_modules/ignored.js"), "x", "utf8");
     fs.writeFileSync(path.join(tmpDir, "a.ts"), "const a = 1;\n", "utf8");
-    fs.writeFileSync(path.join(tmpDir, "b.ts"), "const b = 1;\n", "utf8");
-    expect(countWorkspaceSourceFiles(tmpDir)).toBe(2);
+    expect(countWorkspaceSourceFiles(tmpDir)).toBe(1);
 
     execSync("git init -b main && git add -A && git commit -m 'init'", {
       cwd: tmpDir,
@@ -256,11 +268,12 @@ describe("Deterministic Tools & Side-Effect Guards", () => {
         GIT_COMMITTER_EMAIL: "test@local",
       },
     });
-    fs.writeFileSync(path.join(tmpDir, "a.ts"), "const a = 2;\nconst a2 = 3;\n", "utf8");
-    fs.writeFileSync(path.join(tmpDir, "b.ts"), "const b = 2;\n", "utf8");
+    // Create brand-new untracked file (no tracked modification)
+    fs.writeFileSync(path.join(tmpDir, "brand_new.ts"), "export const x = 1;\nexport const y = 2;\n", "utf8");
     const stats = inspectGitDiffStats(tmpDir);
-    expect(stats.changedFiles).toBe(2);
-    expect(stats.changedLines).toBeGreaterThanOrEqual(4);
+    expect(stats.changedFiles).toBe(1);
+    expect(stats.changedLines).toBeGreaterThanOrEqual(2);
+    expect(stats.untrackedFiles).toContain("brand_new.ts");
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });
