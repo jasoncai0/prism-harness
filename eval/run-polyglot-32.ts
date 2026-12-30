@@ -319,9 +319,10 @@ async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => P
   return results;
 }
 
-function writeReport(results: PolyglotTrial[], outDir: string): void {
+function writeReport(results: PolyglotTrial[], outDir: string, totalTasks: number): void {
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, "polyglot-32.json"), JSON.stringify(results, null, 2), "utf8");
+  const baseName = `polyglot-${totalTasks}`;
+  fs.writeFileSync(path.join(outDir, `${baseName}.json`), JSON.stringify(results, null, 2), "utf8");
 
   const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"];
   const summaryRows = groups
@@ -346,14 +347,14 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
     });
 
   const md = [
-    "# Aider Polyglot Official Public Benchmark (32 Tasks: DSH vs Prism G2 vs Prism G3)",
+    `# Aider Polyglot Official Public Benchmark (${totalTasks} Tasks: DSH vs Prism G2 vs Prism G3)`,
     "",
     `Generated: ${new Date().toISOString()}`,
     `Source: https://github.com/Aider-AI/polyglot-benchmark (pristine official tests restored prior to grading; .meta/ stripped)`,
     "",
     "## Summary",
     "",
-    "| Group | Total Resolve | Python (16) | Go (16) | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic (Rollbacks) |",
+    "| Group | Total Resolve | Python | Go | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic (Rollbacks, Escalations) |",
     "| :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: |",
     ...summaryRows,
     "",
@@ -378,7 +379,7 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
     md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} |`);
   }
 
-  fs.writeFileSync(path.join(outDir, "polyglot-32.md"), md.join("\n") + "\n", "utf8");
+  fs.writeFileSync(path.join(outDir, `${baseName}.md`), md.join("\n") + "\n", "utf8");
 }
 
 async function main(): Promise<void> {
@@ -389,41 +390,59 @@ async function main(): Promise<void> {
   const traceDir = path.join(outDir, "traces");
   const perLang = Number(process.argv[2] ?? "16");
   const concurrency = Number(process.argv[3] ?? "4");
+  const resume = process.argv.includes("--resume");
 
   if (!process.env.DEEPSEEK_API_KEY) {
     throw new Error(`DEEPSEEK_API_KEY not found in ${envPath} or environment; DSH_OFFICIAL cannot authenticate.`);
   }
 
   const exercises = loadPolyglotSplit(polyRoot, perLang);
-  console.log(`=== Aider Polyglot 3-Way Public Benchmark: DSH vs G2 vs G3 (${exercises.length} tasks, conc=${concurrency}) ===\n`);
-
+  const totalTasks = exercises.length;
+  const jsonPath = path.join(outDir, `polyglot-${totalTasks}.json`);
   const allResults: PolyglotTrial[] = [];
 
+  if (resume && fs.existsSync(jsonPath)) {
+    const prev = JSON.parse(fs.readFileSync(jsonPath, "utf8")) as PolyglotTrial[];
+    allResults.push(...prev);
+    console.log(`[resume] Loaded ${prev.length} existing trials from ${jsonPath}`);
+  }
+
+  const hasDone = (group: GroupId, id: string) => allResults.some((r) => r.group === group && r.id === id);
+  const recordTrial = (rec: PolyglotTrial) => {
+    const idx = allResults.findIndex((r) => r.group === rec.group && r.id === rec.id);
+    if (idx >= 0) allResults[idx] = rec;
+    else allResults.push(rec);
+    writeReport(allResults, outDir, totalTasks);
+  };
+
+  console.log(`=== Aider Polyglot 3-Way Public Benchmark: DSH vs G2 vs G3 (${totalTasks} tasks, conc=${concurrency}, resume=${resume}) ===\n`);
+
   // 1. DSH_OFFICIAL (run with conc=2 to keep local dsh profile stable; persists prism.trace.v1 JSON)
-  console.log(`\n--- Running DSH_OFFICIAL (${exercises.length} tasks, conc=2) ---`);
-  const dshResults = await runPool(exercises, Math.min(2, concurrency), async (ex) => {
+  const dshPending = exercises.filter((ex) => !hasDone("DSH_OFFICIAL", ex.id));
+  console.log(`\n--- Running DSH_OFFICIAL (${dshPending.length}/${totalTasks} pending, conc=2) ---`);
+  await runPool(dshPending, Math.min(2, concurrency), async (ex) => {
     const rec = await runDshTrial(ex, traceDir);
     console.log(`[DSH_OFFICIAL]       ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | ${rec.elapsedSec.toFixed(1)}s`);
+    recordTrial(rec);
     return rec;
   });
-  allResults.push(...dshResults);
-  writeReport(allResults, outDir);
 
   // 2. G2 & G3
   for (const group of ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"] as const) {
-    console.log(`\n--- Running ${group} (${exercises.length} tasks, conc=${concurrency}) ---`);
-    const groupResults = await runPool(exercises, concurrency, async (ex) => {
+    const pending = exercises.filter((ex) => !hasDone(group, ex.id));
+    console.log(`\n--- Running ${group} (${pending.length}/${totalTasks} pending, conc=${concurrency}) ---`);
+    await runPool(pending, concurrency, async (ex) => {
       const rec = await runPrismTrial(group, ex, envPath, traceDir);
       console.log(
         `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}${rec.reasonerEscalated ? "(R1)" : ""}`
       );
+      recordTrial(rec);
       return rec;
     });
-    allResults.push(...groupResults);
-    writeReport(allResults, outDir);
   }
 
-  console.log(`\nFinal 3-way report saved to ${path.join(outDir, "polyglot-32.md")} (traces in ${traceDir})`);
+  writeReport(allResults, outDir, totalTasks);
+  console.log(`\nFinal 3-way report saved to ${path.join(outDir, `polyglot-${totalTasks}.md`)} (traces in ${traceDir})`);
 }
 
 main().catch((err) => {

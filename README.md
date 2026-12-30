@@ -35,10 +35,15 @@ bash eval/harbor/run_g1_g4.sh NovitaAI/tb21-code-debug 5
 
 ## 目录结构
 
-- `src/core/`：Canonical IR（`ir.ts`）、成本与三重熔断账本（`ledger.ts`）、KV 友好上下文（`context.ts`）、门控策略（`gating.ts`）、SQLite 状态与黑板（`state.ts`）、编排引擎（`engine.ts`）
+- `src/core/`：Canonical IR（`ir.ts`）、成本与三重熔断账本（`ledger.ts`）、KV 友好上下文（`context.ts`）、门控策略（`gating.ts`）、Pre-Critic 事务回滚（`checkpoint.ts`）、Langfuse 兼容 Span Trace（`trace.ts`）、SQLite 状态与黑板（`state.ts`）、编排引擎（`engine.ts`）
 - `src/providers/`：DeepSeek / GLM / Kimi 原生流式 Adapter 与优先级限流器
-- `src/tools/`：分治 Edit 引擎（`fs-edit.ts`）、尊重 `.gitignore` 的检索工具（`search.ts`）、防 TTY 死锁 Shell（`shell.ts`）、按车道冻结的工具注册表（`registry.ts`）
-- `eval/`：本地 G2 vs G3 消融评测与 Harbor 容器适配器 + 帕累托绘图脚本
+- `src/tools/`：分治 Edit 引擎（`fs-edit.ts`）、尊重 `.gitignore` 的检索工具（`search.ts`）、防 TTY 死锁与 `pipefail` Shell（`shell.ts`）、AST 符号大纲（`syntax-outline.ts`）、按车道冻结的工具注册表（`registry.ts`）
+- `eval/`：本地 G2 vs G3 消融评测、官方 Aider Polyglot 放量三方评测（支持断点续跑与 `prism.trace.v1` 落盘）、类 Langfuse 树形对比可视化与 Harbor 容器适配器
+
+## 演进 Roadmap（V0.6+）
+
+- **放量完备评测集（32 → 73 → 225 题全量 Polyglot）**：当前 32 题集（16 Python + 16 Go）上 `DSH` 与 `Prism G3 (V0.5)` 均已达到 `32/32 (100.0%)`（`G3` 均耗时 `10.9s` 快于 `DSH` 的 `11.7s`）。下一步先放量走完本地全量 **Python (34) + Go (39) = 73 题**（`npm run eval:polyglot:73`），再扩展至 JavaScript / Rust / Java / C++（最高 225 题），在更高难度失分区持续校准。
+- **双入口策略（Dual-Entry Routing · 待完备评测验证后上线）**：在默认「`deepseek-chat` 起手 + 失败升级 `deepseek-reasoner`」之外，规划入口复杂度路由——对跨 ≥3 文件架构重构、复杂状态机/并发/算法硬题直接从第 1 步走 `deepseek-reasoner` 直通档，省掉前 2 次试错延迟。**上线硬门禁**：必须在放量评测集上验证解决率不降且延迟/成本帕累托更优后方可合入默认策略。
 
 ## License
 
