@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from "../src/core/checkpoint.js";
+import { buildDshTraceDocument, TraceCollector } from "../src/core/trace.js";
 import { LaneContext } from "../src/core/context.js";
 import {
   buildFallbackDiffFromSnapshots,
@@ -318,6 +319,40 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     fs.writeFileSync(f, "export const x = BROKEN(((\n", "utf8");
     expect(restoreWorkspaceCheckpoint(ckpt)).toBe(1);
     expect(fs.readFileSync(f, "utf8")).toBe("export const x = 42;\n");
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("records Langfuse-compatible prism.trace.v1 spans and normalizes DSH events (V0.4.4)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-trace-unit-"));
+    const tracer = new TraceCollector("PRISM_CROSS", "prism.runTask · python/bowling", "python/bowling");
+    const genId = tracer.startSpan({ name: "Turn 1", type: "generation", layer: "Worker", provider: "deepseek", model: "deepseek-chat" });
+    const toolId = tracer.startSpan({ parentId: genId, name: "tool:run_shell", type: "tool", layer: "Tool" });
+    tracer.endSpan(toolId, { status: "warn", metadata: { maskedShellFailure: true } });
+    tracer.endSpan(genId, { status: "ok", tokens: { input: 1000, cached: 800, output: 120 }, costUsd: 0.0012 });
+
+    const doc = tracer.finalize("ok", 0.0012, "done");
+    const outPath = tracer.writeJson(path.join(tmpDir, "trace.json"), doc);
+    expect(fs.existsSync(outPath)).toBe(true);
+    expect(doc.schemaVersion).toBe("prism.trace.v1");
+    expect(doc.spans.length).toBe(3);
+    expect(doc.spans[2].parentId).toBe(genId);
+
+    const dshDoc = buildDshTraceDocument(
+      "python/bowling",
+      [
+        { type: "status", phase: "step_start", turn: 1, step: 1 },
+        { type: "thinking", text: "analyze frames" },
+        { type: "tool_call", callId: "c1", tool: "bash", input: { command: "ls" } },
+        { type: "tool_result", callId: "c1", status: "completed", result: "bowling.py" },
+        { type: "status", phase: "step_end", turn: 1, step: 1, usage: { inputTokens: 100, cacheReadTokens: 900, outputTokens: 50 } },
+      ],
+      3.5,
+      true
+    );
+    expect(dshDoc.schemaVersion).toBe("prism.trace.v1");
+    expect(dshDoc.spans.some((s) => s.type === "thinking")).toBe(true);
+    expect(dshDoc.spans.some((s) => s.type === "tool" && s.name === "tool:bash")).toBe(true);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });

@@ -5,6 +5,7 @@ import path from "node:path";
 import dotenv from "dotenv";
 import { loadConfig } from "../src/config.js";
 import { PrismEngine } from "../src/core/engine.js";
+import { buildDshTraceDocument } from "../src/core/trace.js";
 
 type Lang = "python" | "go";
 type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS";
@@ -32,6 +33,7 @@ interface PolyglotTrial {
   criticRolledBack: boolean;
   criticRounds: number;
   trippedBreaker?: string;
+  tracePath?: string;
 }
 
 function loadPolyglotSplit(rootDir: string, perLang = 16): PolyglotExercise[] {
@@ -123,7 +125,7 @@ function gradeExercise(workDir: string, ex: PolyglotExercise): boolean {
   }
 }
 
-async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
+async function runDshTrial(ex: PolyglotExercise, traceDir: string): Promise<PolyglotTrial> {
   const workDir = materializeExercise(ex);
   const startedAt = Date.now();
   const prompt = [
@@ -137,6 +139,8 @@ async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
 
   const dshBin = process.env.DSH_BIN ?? path.join(os.homedir(), ".local/bin/dsh");
   let stderrTail = "";
+  let stdoutBuf = "";
+  const dshEvents: Array<Record<string, unknown>> = [];
   const dshEnv: NodeJS.ProcessEnv = { ...process.env, CI: "true", GIT_PAGER: "cat" };
   delete dshEnv.DEEPSEEK_BASE_URL;
   delete dshEnv.DEEPSEEK_MODEL;
@@ -145,7 +149,7 @@ async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
     await new Promise<void>((resolve) => {
       const child = spawn(
         dshBin,
-        ["headless", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"],
+        ["headless", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"],
         {
           cwd: workDir,
           detached: true,
@@ -153,6 +157,20 @@ async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
           env: dshEnv,
         }
       );
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdoutBuf += chunk.toString("utf8");
+        let nl: number;
+        while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
+          const line = stdoutBuf.slice(0, nl).trim();
+          stdoutBuf = stdoutBuf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            dshEvents.push(JSON.parse(line) as Record<string, unknown>);
+          } catch {
+            // ignore non-JSON lines
+          }
+        }
+      });
       child.stderr.on("data", (chunk: Buffer) => {
         stderrTail = (stderrTail + chunk.toString("utf8")).slice(-400);
       });
@@ -187,6 +205,10 @@ async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
     const elapsedSec = (Date.now() - startedAt) / 1000;
     const passed = gradeExercise(workDir, ex);
     const credErr = stderrTail.includes("MISSING_CREDENTIAL") ? "DSH_MISSING_CREDENTIAL" : undefined;
+    const traceFile = path.join(traceDir, "DSH_OFFICIAL", `${ex.lang}-${ex.slug}.json`);
+    fs.mkdirSync(path.dirname(traceFile), { recursive: true });
+    fs.writeFileSync(traceFile, JSON.stringify(buildDshTraceDocument(ex.id, dshEvents, elapsedSec, passed), null, 2), "utf8");
+
     return {
       group: "DSH_OFFICIAL",
       id: ex.id,
@@ -199,19 +221,26 @@ async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
       criticRolledBack: false,
       criticRounds: 0,
       trippedBreaker: credErr,
+      tracePath: path.relative(process.cwd(), traceFile),
     };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 
-async function runPrismTrial(group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS", ex: PolyglotExercise, envPath: string): Promise<PolyglotTrial> {
+async function runPrismTrial(
+  group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS",
+  ex: PolyglotExercise,
+  envPath: string,
+  traceDir: string
+): Promise<PolyglotTrial> {
   const workDir = materializeExercise(ex);
   const config = loadConfig(workDir, envPath);
   config.maxUsdPerTask = 0.5;
   config.maxWallClockSec = 180;
 
   const engine = new PrismEngine(config);
+  const traceFile = path.join(traceDir, group, `${ex.lang}-${ex.slug}.json`);
   const prompt = [
     `Solve the ${ex.lang} programming exercise "${ex.slug}" according to the official specification below.`,
     `Edit ONLY the solution file(s): ${ex.solutionFiles.join(", ")}.`,
@@ -224,6 +253,8 @@ async function runPrismTrial(group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS", 
   try {
     const res = await engine.runTask({
       task: prompt,
+      taskId: ex.id,
+      traceOutPath: traceFile,
       hardConstraints: [
         `Do NOT modify test files (${ex.testFiles.join(", ")})`,
         `All official tests in \`${ex.verifyCmd}\` must pass`,
@@ -248,6 +279,7 @@ async function runPrismTrial(group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS", 
       criticRolledBack: res.criticRolledBack,
       criticRounds: res.criticReports.length,
       trippedBreaker: res.trippedBreaker,
+      tracePath: path.relative(process.cwd(), traceFile),
     };
   } catch (err) {
     return {
@@ -348,6 +380,7 @@ async function main(): Promise<void> {
   const envPath = path.resolve(process.cwd(), ".env");
   dotenv.config({ path: envPath });
   const outDir = path.resolve(process.cwd(), "eval/results");
+  const traceDir = path.join(outDir, "traces");
   const perLang = Number(process.argv[2] ?? "16");
   const concurrency = Number(process.argv[3] ?? "4");
 
@@ -360,10 +393,10 @@ async function main(): Promise<void> {
 
   const allResults: PolyglotTrial[] = [];
 
-  // 1. DSH_OFFICIAL (run with conc=2 to keep local dsh profile stable)
+  // 1. DSH_OFFICIAL (run with conc=2 to keep local dsh profile stable; persists prism.trace.v1 JSON)
   console.log(`\n--- Running DSH_OFFICIAL (${exercises.length} tasks, conc=2) ---`);
   const dshResults = await runPool(exercises, Math.min(2, concurrency), async (ex) => {
-    const rec = await runDshTrial(ex);
+    const rec = await runDshTrial(ex, traceDir);
     console.log(`[DSH_OFFICIAL]       ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | ${rec.elapsedSec.toFixed(1)}s`);
     return rec;
   });
@@ -374,7 +407,7 @@ async function main(): Promise<void> {
   for (const group of ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"] as const) {
     console.log(`\n--- Running ${group} (${exercises.length} tasks, conc=${concurrency}) ---`);
     const groupResults = await runPool(exercises, concurrency, async (ex) => {
-      const rec = await runPrismTrial(group, ex, envPath);
+      const rec = await runPrismTrial(group, ex, envPath, traceDir);
       console.log(
         `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}`
       );
@@ -384,7 +417,7 @@ async function main(): Promise<void> {
     writeReport(allResults, outDir);
   }
 
-  console.log(`\nFinal 3-way report saved to ${path.join(outDir, "polyglot-32.md")}`);
+  console.log(`\nFinal 3-way report saved to ${path.join(outDir, "polyglot-32.md")} (traces in ${traceDir})`);
 }
 
 main().catch((err) => {

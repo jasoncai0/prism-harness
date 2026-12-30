@@ -8,6 +8,9 @@ dist/
 eval/harbor/jobs/
 eval/harbor/prism-bench/
 eval/polyglot-benchmark/
+eval/results/traces/
+eval/results/gap-traces.json
+eval/results/langfuse-trace-compare.html
 __pycache__/
 *.pyc
 *.sqlite
