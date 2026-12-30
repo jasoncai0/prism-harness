@@ -12,6 +12,7 @@ import {
   countWorkspaceSourceFiles,
   inspectGitDiffStats,
   isHighDensityTask,
+  shouldTriggerSecondCandidate,
   shouldUseReasonerEntry,
 } from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
@@ -385,5 +386,34 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     // Dual-Entry Routing classifier (generic structural signal only, no task-specific heuristics)
     expect(shouldUseReasonerEntry("Update README typo").useReasoner).toBe(false);
     expect(shouldUseReasonerEntry("Solve rust doubly-linked-list").useReasoner).toBe(false);
+
+    // Adaptive Best-of-2 Gating (V0.7.1)
+    expect(
+      shouldTriggerSecondCandidate({
+        passedVerifier: true,
+        reasonerEscalated: false,
+        criticReworked: false,
+        highUncertaintyMode: true,
+        diffLines: 140,
+      }).trigger
+    ).toBe(false);
+    expect(
+      shouldTriggerSecondCandidate({
+        passedVerifier: false,
+        reasonerEscalated: false,
+        criticReworked: false,
+        highUncertaintyMode: false,
+        diffLines: 20,
+      }).trigger
+    ).toBe(true);
+    expect(
+      shouldTriggerSecondCandidate({
+        passedVerifier: true,
+        reasonerEscalated: false,
+        criticReworked: false,
+        highUncertaintyMode: true,
+        diffLines: 260,
+      }).trigger
+    ).toBe(true);
   });
 });

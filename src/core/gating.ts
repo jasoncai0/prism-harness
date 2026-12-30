@@ -187,3 +187,27 @@ export function shouldUseReasonerEntry(task: string, workspaceDir?: string): { u
   }
   return { useReasoner: false, reason: "standard_fast_chat_entry" };
 }
+
+export interface AdaptiveBoNDecisionInput {
+  passedVerifier: boolean;
+  reasonerEscalated: boolean;
+  criticReworked: boolean;
+  highUncertaintyMode: boolean;
+  diffLines: number;
+}
+
+/**
+ * Pure, generic gating rule for Adaptive Best-of-2 (V0.7.1):
+ * - Simple, clean passes exit immediately at 1x cost & 1x latency.
+ * - Spawns a 2nd independent `deepseek-reasoner` candidate ONLY on concrete uncertainty signals:
+ *   first-pass verifier failure, mid-run R1 escalation, Critic rework, or substantial hidden-test diff (>= 80L).
+ */
+export function shouldTriggerSecondCandidate(input: AdaptiveBoNDecisionInput): { trigger: boolean; reason: string } {
+  if (!input.passedVerifier) return { trigger: true, reason: "first_pass_verify_failed" };
+  if (input.reasonerEscalated) return { trigger: true, reason: "first_pass_escalated_to_reasoner" };
+  if (input.criticReworked) return { trigger: true, reason: "first_pass_critic_rework" };
+  if (input.highUncertaintyMode && input.diffLines >= 200) {
+    return { trigger: true, reason: `high_uncertainty_large_diff(${input.diffLines}L>=200)` };
+  }
+  return { trigger: false, reason: "clean_fast_pass_1x" };
+}

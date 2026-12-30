@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 import { loadConfig } from "../src/config.js";
-import { runBestOfN } from "../src/core/best-of-n.js";
+import { runAdaptiveBestOf2, runBestOfN } from "../src/core/best-of-n.js";
 import { PrismEngine } from "../src/core/engine.js";
 import { buildDshTraceDocument } from "../src/core/trace.js";
 
 type HardLang = "rust" | "cpp";
-type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS" | "G3_BON2";
+type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS" | "G3_BON2" | "G3_ADAPTIVE_BON2";
 
 interface HardExercise {
   id: string;
@@ -336,7 +336,8 @@ async function runPrismTrial(
 async function runBestOf2Trial(
   ex: HardExercise,
   envPath: string,
-  hiddenTests: boolean
+  hiddenTests: boolean,
+  adaptive = false
 ): Promise<HardTrial> {
   const workDir = materializeExercise(ex, hiddenTests);
   const startedAt = Date.now();
@@ -356,32 +357,32 @@ async function runBestOf2Trial(
     ex.instructions,
   ].join("\n");
 
+  const taskOpts = {
+    task: prompt,
+    taskId: ex.id,
+    hardConstraints: [
+      `Do NOT modify test files (${ex.testFiles.join(", ")})`,
+      hiddenTests ? `Solution must compile cleanly and satisfy all specification edge cases` : `All official tests in \`${ex.verifyCmd}\` must pass`,
+    ],
+    verifyCommand: verifyCmd,
+    enableAdaptiveReasoner: true,
+    enableAdversarialTests: false,
+    requireNonZeroTests: hiddenTests,
+    enableDualEntry: false,
+    enableExploreSubAgent: true,
+    enableCriticReview: true,
+    maxMainTurns: 20,
+  };
+
   try {
-    const bon = await runBestOfN(
-      config,
-      {
-        task: prompt,
-        taskId: ex.id,
-        hardConstraints: [
-          `Do NOT modify test files (${ex.testFiles.join(", ")})`,
-          hiddenTests ? `Solution must compile cleanly and satisfy all specification edge cases` : `All official tests in \`${ex.verifyCmd}\` must pass`,
-        ],
-        verifyCommand: verifyCmd,
-        enableAdaptiveReasoner: true,
-        enableAdversarialTests: false,
-        requireNonZeroTests: hiddenTests,
-        enableDualEntry: false,
-        enableExploreSubAgent: true,
-        enableCriticReview: true,
-        maxMainTurns: 20,
-      },
-      verifyCmd,
-      2
-    );
+    const bon = adaptive
+      ? await runAdaptiveBestOf2(config, taskOpts, verifyCmd, hiddenTests)
+      : await runBestOfN(config, taskOpts, verifyCmd, 2);
 
     const passed = gradeExercise(workDir, ex);
+    const secondTriggered = "secondCandidateTriggered" in bon ? bon.secondCandidateTriggered : true;
     return {
-      group: "G3_BON2",
+      group: adaptive ? "G3_ADAPTIVE_BON2" : "G3_BON2",
       id: ex.id,
       lang: ex.lang,
       passed,
@@ -390,13 +391,13 @@ async function runBestOf2Trial(
       deepseekKvHitRate: 0,
       criticTriggered: true,
       criticRolledBack: false,
-      reasonerEscalated: true,
-      criticRounds: 2,
+      reasonerEscalated: secondTriggered,
+      criticRounds: secondTriggered ? 2 : 1,
       trippedBreaker: bon.selectionReason,
     };
   } catch (err) {
     return {
-      group: "G3_BON2",
+      group: adaptive ? "G3_ADAPTIVE_BON2" : "G3_BON2",
       id: ex.id,
       lang: ex.lang,
       passed: false,
@@ -433,7 +434,7 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
   const baseName = `polyglot-${lang}-${totalTasks}${suffix}`;
   fs.writeFileSync(path.join(outDir, `${baseName}.json`), JSON.stringify(results, null, 2), "utf8");
 
-  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS", "G3_BON2"];
+  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS", "G3_BON2", "G3_ADAPTIVE_BON2"];
   const summaryRows = groups
     .filter((g) => results.some((r) => r.group === g))
     .map((g) => {
@@ -558,26 +559,30 @@ async function main(): Promise<void> {
     });
   }
 
-  if (groupsToRun.includes("G3_BON2")) {
-    const pending = exercises.filter((ex) => !hasDone("G3_BON2", ex.id));
-    console.log(`\n--- Running G3_BON2 (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
+  for (const bonGroup of ["G3_BON2", "G3_ADAPTIVE_BON2"] as const) {
+    if (!groupsToRun.includes(bonGroup)) continue;
+    const isAdaptive = bonGroup === "G3_ADAPTIVE_BON2";
+    const pending = exercises.filter((ex) => !hasDone(bonGroup, ex.id));
+    console.log(`\n--- Running ${bonGroup} (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
     await runPool(pending, Math.min(2, concurrency), async (ex) => {
-      const rec = await runBestOf2Trial(ex, envPath, hiddenTests);
+      const rec = await runBestOf2Trial(ex, envPath, hiddenTests, isAdaptive);
       console.log(
-        `[G3_BON2]            ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | ${rec.trippedBreaker ?? ""}`
+        `[${bonGroup.padEnd(16)}] ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | 2nd=${rec.reasonerEscalated} | ${rec.trippedBreaker ?? ""}`
       );
       recordTrial(rec);
       return rec;
     });
   }
 
-  if (groupsToRun.includes("G3_BON2")) {
-    const pending = exercises.filter((ex) => !hasDone("G3_BON2", ex.id));
-    console.log(`\n--- Running G3_BON2 (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
+  for (const bonGroup of ["G3_BON2", "G3_ADAPTIVE_BON2"] as const) {
+    if (!groupsToRun.includes(bonGroup)) continue;
+    const isAdaptive = bonGroup === "G3_ADAPTIVE_BON2";
+    const pending = exercises.filter((ex) => !hasDone(bonGroup, ex.id));
+    console.log(`\n--- Running ${bonGroup} (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
     await runPool(pending, Math.min(2, concurrency), async (ex) => {
-      const rec = await runBestOf2Trial(ex, envPath, hiddenTests);
+      const rec = await runBestOf2Trial(ex, envPath, hiddenTests, isAdaptive);
       console.log(
-        `[G3_BON2]            ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | ${rec.trippedBreaker ?? ""}`
+        `[${bonGroup.padEnd(16)}] ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | 2nd=${rec.reasonerEscalated} | ${rec.trippedBreaker ?? ""}`
       );
       recordTrial(rec);
       return rec;
