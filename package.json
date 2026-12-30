@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run test/",
     "smoke": "tsx src/index.ts smoke",
-    "eval:ablation": "tsx eval/run-ablation.ts"
+    "eval:ablation": "tsx eval/run-ablation.ts",
+    "eval:polyglot": "tsx eval/run-polyglot-32.ts"
   },
   "engines": {
     "node": ">=22.0.0"
