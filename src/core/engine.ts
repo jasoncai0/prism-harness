@@ -650,7 +650,7 @@ export class PrismEngine {
       const maskedShellFailure =
         tc.name === "run_shell" &&
         result.content.startsWith("exit_code=0") &&
-        /(FAIL|Traceback|AssertionError)/i.test(result.content);
+        /(?:^|\s)(?:FAILED|FAIL:|Traceback \(most recent call last\)|AssertionError)\b/.test(result.content);
       if (tc.name === "run_shell") {
         shellRan = true;
         if (result.isError || maskedShellFailure) shellFailed = true;
@@ -848,6 +848,7 @@ export class PrismEngine {
       adapter.id,
       [
         "You are an independent code reviewer in a clean isolated context.",
+        "Only report concrete, high-confidence Blocker/Bug defects that clearly violate the specification; do NOT request speculative rewrites on working code.",
         adapter.getPromptDialect("critic"),
         'Return ONLY valid JSON matching: {"verdict":"approve"|"request_changes","findings":[{"severity":"Blocker"|"Bug"|"Nit","location":"file:line","description":"...","suggestedFix":"..."}]}',
       ].join("\n\n")
