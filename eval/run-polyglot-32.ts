@@ -1,12 +1,13 @@
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import dotenv from "dotenv";
 import { loadConfig } from "../src/config.js";
 import { PrismEngine } from "../src/core/engine.js";
 
 type Lang = "python" | "go";
-type GroupId = "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS";
+type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS";
 
 interface PolyglotExercise {
   id: string;
@@ -28,6 +29,7 @@ interface PolyglotTrial {
   elapsedSec: number;
   deepseekKvHitRate: number;
   criticTriggered: boolean;
+  criticRolledBack: boolean;
   criticRounds: number;
   trippedBreaker?: string;
 }
@@ -76,9 +78,6 @@ function loadPolyglotSplit(rootDir: string, perLang = 16): PolyglotExercise[] {
   return out;
 }
 
-/**
- * Copies exercise into an isolated temp Git repo WITHOUT `.meta/` (prevents peeking at example solutions).
- */
 function materializeExercise(ex: PolyglotExercise): string {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `prism-poly-${ex.lang}-${ex.slug}-`));
   const copyFiltered = (from: string, to: string) => {
@@ -107,16 +106,12 @@ function materializeExercise(ex: PolyglotExercise): string {
   return tmpDir;
 }
 
-/**
- * Restores pristine official test files before grading so test-cheating is impossible.
- */
 function gradeExercise(workDir: string, ex: PolyglotExercise): boolean {
   for (const rel of ex.testFiles) {
     const src = path.join(ex.srcDir, rel);
     const dst = path.join(workDir, rel);
     if (fs.existsSync(src)) fs.copyFileSync(src, dst);
   }
-  // Also restore Go cases_test.go if present
   const casesSrc = path.join(ex.srcDir, "cases_test.go");
   if (fs.existsSync(casesSrc)) fs.copyFileSync(casesSrc, path.join(workDir, "cases_test.go"));
 
@@ -128,7 +123,89 @@ function gradeExercise(workDir: string, ex: PolyglotExercise): boolean {
   }
 }
 
-async function runSingleTrial(group: GroupId, ex: PolyglotExercise, envPath: string): Promise<PolyglotTrial> {
+async function runDshTrial(ex: PolyglotExercise): Promise<PolyglotTrial> {
+  const workDir = materializeExercise(ex);
+  const startedAt = Date.now();
+  const prompt = [
+    `Solve the ${ex.lang} programming exercise "${ex.slug}" according to the official specification below.`,
+    `Edit ONLY the solution file(s): ${ex.solutionFiles.join(", ")}. Do NOT modify test files.`,
+    `Verify your solution by running: ${ex.verifyCmd}`,
+    "",
+    "--- SPECIFICATION ---",
+    ex.instructions,
+  ].join("\n");
+
+  const dshBin = process.env.DSH_BIN ?? path.join(os.homedir(), ".local/bin/dsh");
+  let stderrTail = "";
+  const dshEnv: NodeJS.ProcessEnv = { ...process.env, CI: "true", GIT_PAGER: "cat" };
+  delete dshEnv.DEEPSEEK_BASE_URL;
+  delete dshEnv.DEEPSEEK_MODEL;
+
+  try {
+    await new Promise<void>((resolve) => {
+      const child = spawn(
+        dshBin,
+        ["headless", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"],
+        {
+          cwd: workDir,
+          detached: true,
+          stdio: ["pipe", "pipe", "pipe"],
+          env: dshEnv,
+        }
+      );
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(-400);
+      });
+      child.stdin.write(prompt);
+      child.stdin.end();
+
+      const timer = setTimeout(() => {
+        if (child.pid) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // ignore
+            }
+          }
+        }
+        resolve();
+      }, 180_000);
+
+      child.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+
+    const elapsedSec = (Date.now() - startedAt) / 1000;
+    const passed = gradeExercise(workDir, ex);
+    const credErr = stderrTail.includes("MISSING_CREDENTIAL") ? "DSH_MISSING_CREDENTIAL" : undefined;
+    return {
+      group: "DSH_OFFICIAL",
+      id: ex.id,
+      lang: ex.lang,
+      passed,
+      usd: 0, // DSH headless does not emit USD in plain stdout
+      elapsedSec,
+      deepseekKvHitRate: 0,
+      criticTriggered: false,
+      criticRolledBack: false,
+      criticRounds: 0,
+      trippedBreaker: credErr,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+async function runPrismTrial(group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS", ex: PolyglotExercise, envPath: string): Promise<PolyglotTrial> {
   const workDir = materializeExercise(ex);
   const config = loadConfig(workDir, envPath);
   config.maxUsdPerTask = 0.5;
@@ -151,6 +228,7 @@ async function runSingleTrial(group: GroupId, ex: PolyglotExercise, envPath: str
         `Do NOT modify test files (${ex.testFiles.join(", ")})`,
         `All official tests in \`${ex.verifyCmd}\` must pass`,
       ],
+      verifyCommand: ex.verifyCmd,
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
       maxMainTurns: 14,
@@ -167,6 +245,7 @@ async function runSingleTrial(group: GroupId, ex: PolyglotExercise, envPath: str
       elapsedSec: res.elapsedSec,
       deepseekKvHitRate: res.kvCacheSummary.deepseek.hitRate,
       criticTriggered: res.gating.criticTriggered,
+      criticRolledBack: res.criticRolledBack,
       criticRounds: res.criticReports.length,
       trippedBreaker: res.trippedBreaker,
     };
@@ -180,6 +259,7 @@ async function runSingleTrial(group: GroupId, ex: PolyglotExercise, envPath: str
       elapsedSec: 0,
       deepseekKvHitRate: 0,
       criticTriggered: false,
+      criticRolledBack: false,
       criticRounds: 0,
       trippedBreaker: `ERROR: ${(err as Error).message.slice(0, 120)}`,
     };
@@ -206,51 +286,58 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, "polyglot-32.json"), JSON.stringify(results, null, 2), "utf8");
 
-  const groups: GroupId[] = ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"];
-  const summaryRows = groups.map((g) => {
-    const rows = results.filter((r) => r.group === g);
-    const n = rows.length || 1;
-    const passed = rows.filter((r) => r.passed).length;
-    const pyPass = rows.filter((r) => r.lang === "python" && r.passed).length;
-    const pyTotal = rows.filter((r) => r.lang === "python").length;
-    const goPass = rows.filter((r) => r.lang === "go" && r.passed).length;
-    const goTotal = rows.filter((r) => r.lang === "go").length;
-    const avgUsd = rows.reduce((s, r) => s + r.usd, 0) / n;
-    const avgSec = rows.reduce((s, r) => s + r.elapsedSec, 0) / n;
-    const avgKv = (rows.reduce((s, r) => s + r.deepseekKvHitRate, 0) / n) * 100;
-    const criticHits = rows.filter((r) => r.criticTriggered).length;
-    return `| ${g} | ${passed}/${rows.length} (${((passed / n) * 100).toFixed(1)}%) | ${pyPass}/${pyTotal} | ${goPass}/${goTotal} | $${avgUsd.toFixed(4)} | ${avgSec.toFixed(1)}s | ${avgKv.toFixed(1)}% | ${criticHits} |`;
-  });
+  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"];
+  const summaryRows = groups
+    .filter((g) => results.some((r) => r.group === g))
+    .map((g) => {
+      const rows = results.filter((r) => r.group === g);
+      const n = rows.length || 1;
+      const passed = rows.filter((r) => r.passed).length;
+      const pyPass = rows.filter((r) => r.lang === "python" && r.passed).length;
+      const pyTotal = rows.filter((r) => r.lang === "python").length;
+      const goPass = rows.filter((r) => r.lang === "go" && r.passed).length;
+      const goTotal = rows.filter((r) => r.lang === "go").length;
+      const avgUsd = rows.reduce((s, r) => s + r.usd, 0) / n;
+      const avgSec = rows.reduce((s, r) => s + r.elapsedSec, 0) / n;
+      const avgKv = (rows.reduce((s, r) => s + r.deepseekKvHitRate, 0) / n) * 100;
+      const criticHits = rows.filter((r) => r.criticTriggered).length;
+      const rollbacks = rows.filter((r) => r.criticRolledBack).length;
+      const costCol = g === "DSH_OFFICIAL" ? "N/A" : `$${avgUsd.toFixed(4)}`;
+      const kvCol = g === "DSH_OFFICIAL" ? "N/A" : `${avgKv.toFixed(1)}%`;
+      return `| ${g} | ${passed}/${rows.length} (${((passed / n) * 100).toFixed(1)}%) | ${pyPass}/${pyTotal} | ${goPass}/${goTotal} | ${costCol} | ${avgSec.toFixed(1)}s | ${kvCol} | ${criticHits} (rb=${rollbacks}) |`;
+    });
 
   const md = [
-    "# Aider Polyglot Official Public Benchmark (32 Tasks: 16 Python + 16 Go)",
+    "# Aider Polyglot Official Public Benchmark (32 Tasks: DSH vs Prism G2 vs Prism G3)",
     "",
     `Generated: ${new Date().toISOString()}`,
     `Source: https://github.com/Aider-AI/polyglot-benchmark (pristine official tests restored prior to grading; .meta/ stripped)`,
     "",
     "## Summary",
     "",
-    "| Group | Total Resolve | Python (16) | Go (16) | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic Triggered |",
+    "| Group | Total Resolve | Python (16) | Go (16) | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic (Rollbacks) |",
     "| :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: |",
     ...summaryRows,
     "",
     "## Per-Task Breakdown",
     "",
-    "| Task | G2 Pass / Cost / KV | G3 Pass / Cost / KV / Critic |",
-    "| :--- | :---: | :---: |",
+    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism + glm-4-plus + Rollback) |",
+    "| :--- | :---: | :---: | :---: |",
   ];
 
   const taskIds = [...new Set(results.map((r) => r.id))].sort();
   for (const id of taskIds) {
+    const dsh = results.find((r) => r.id === id && r.group === "DSH_OFFICIAL");
     const g2 = results.find((r) => r.id === id && r.group === "G2_SINGLE_DEEPSEEK");
     const g3 = results.find((r) => r.id === id && r.group === "G3_CROSS_GLM4PLUS");
-    const fmt = (r?: PolyglotTrial) =>
+    const fmtDsh = (r?: PolyglotTrial) => (r ? `${r.passed ? "PASS" : "FAIL"} / ${r.elapsedSec.toFixed(1)}s` : "-");
+    const fmtG2 = (r?: PolyglotTrial) =>
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}%` : "-";
-    const fmt3 = (r?: PolyglotTrial) =>
+    const fmtG3 = (r?: PolyglotTrial) =>
       r
-        ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}% / C=${r.criticTriggered ? "ON" : "OFF"}`
+        ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}% / C=${r.criticTriggered ? "ON" : "OFF"}${r.criticRolledBack ? "(RB)" : ""}`
         : "-";
-    md.push(`| \`${id}\` | ${fmt(g2)} | ${fmt3(g3)} |`);
+    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} |`);
   }
 
   fs.writeFileSync(path.join(outDir, "polyglot-32.md"), md.join("\n") + "\n", "utf8");
@@ -259,21 +346,37 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
 async function main(): Promise<void> {
   const polyRoot = path.resolve(process.cwd(), "eval/polyglot-benchmark");
   const envPath = path.resolve(process.cwd(), ".env");
+  dotenv.config({ path: envPath });
   const outDir = path.resolve(process.cwd(), "eval/results");
   const perLang = Number(process.argv[2] ?? "16");
   const concurrency = Number(process.argv[3] ?? "4");
 
+  if (!process.env.DEEPSEEK_API_KEY) {
+    throw new Error(`DEEPSEEK_API_KEY not found in ${envPath} or environment; DSH_OFFICIAL cannot authenticate.`);
+  }
+
   const exercises = loadPolyglotSplit(polyRoot, perLang);
-  console.log(`=== Aider Polyglot Public Benchmark (${exercises.length} tasks: ${perLang} Python + ${perLang} Go, conc=${concurrency}) ===\n`);
+  console.log(`=== Aider Polyglot 3-Way Public Benchmark: DSH vs G2 vs G3 (${exercises.length} tasks, conc=${concurrency}) ===\n`);
 
   const allResults: PolyglotTrial[] = [];
 
-  for (const group of ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"] as GroupId[]) {
-    console.log(`\n--- Running ${group} (${exercises.length} tasks) ---`);
+  // 1. DSH_OFFICIAL (run with conc=2 to keep local dsh profile stable)
+  console.log(`\n--- Running DSH_OFFICIAL (${exercises.length} tasks, conc=2) ---`);
+  const dshResults = await runPool(exercises, Math.min(2, concurrency), async (ex) => {
+    const rec = await runDshTrial(ex);
+    console.log(`[DSH_OFFICIAL]       ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | ${rec.elapsedSec.toFixed(1)}s`);
+    return rec;
+  });
+  allResults.push(...dshResults);
+  writeReport(allResults, outDir);
+
+  // 2. G2 & G3
+  for (const group of ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"] as const) {
+    console.log(`\n--- Running ${group} (${exercises.length} tasks, conc=${concurrency}) ---`);
     const groupResults = await runPool(exercises, concurrency, async (ex) => {
-      const rec = await runSingleTrial(group, ex, envPath);
+      const rec = await runPrismTrial(group, ex, envPath);
       console.log(
-        `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}`
+        `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}`
       );
       return rec;
     });
@@ -281,7 +384,7 @@ async function main(): Promise<void> {
     writeReport(allResults, outDir);
   }
 
-  console.log(`\nFinal report saved to ${path.join(outDir, "polyglot-32.md")}`);
+  console.log(`\nFinal 3-way report saved to ${path.join(outDir, "polyglot-32.md")}`);
 }
 
 main().catch((err) => {

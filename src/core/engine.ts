@@ -7,6 +7,7 @@ import type { ProviderAdapter } from "../providers/types.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { isWriteLevel, repairAndParseToolArgs, type ToolExecutionContext } from "../tools/types.js";
 import { LaneContext } from "./context.js";
+import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint, type WorkspaceCheckpoint } from "./checkpoint.js";
 import {
   buildFallbackDiffFromSnapshots,
   countWorkspaceSourceFiles,
@@ -35,6 +36,8 @@ export interface RunTaskOptions {
   enableCriticReview?: boolean;
   forceSubAgents?: boolean;
   gatingPolicy?: Partial<GatingPolicy>;
+  /** Optional deterministic verifier command enabling transactional Pre-Critic rollback protection (V0.4.3) */
+  verifyCommand?: string;
   maxMainTurns?: number;
   thinkingBudget?: ThinkingBudget;
   resumeSessionId?: string;
@@ -47,6 +50,7 @@ export interface RunTaskResult {
   topology: TopologyMode;
   finalOutput: string;
   criticReports: CriticReport[];
+  criticRolledBack: boolean;
   gating: GatingDecisions;
   strayUntrackedFiles: string[];
   totalUsd: number;
@@ -131,6 +135,8 @@ export class PrismEngine {
 
     const criticReports: CriticReport[] = [];
     let criticRound = 0;
+    let criticRolledBack = false;
+    let preCriticCheckpoint: WorkspaceCheckpoint | null = null;
     let doomLoopOccurred = false;
     let finalOutput = "";
     let trippedBreaker: string | undefined;
@@ -198,6 +204,15 @@ export class PrismEngine {
       }
 
       finalOutput = res.content;
+      // V0.4.3: Capture Pre-Critic transactional checkpoint before first Critic rework
+      if (opts.enableCriticReview && criticRound === 0 && !preCriticCheckpoint) {
+        preCriticCheckpoint = captureWorkspaceCheckpoint(
+          this.config.workspaceDir,
+          opts.verifyCommand,
+          toolCtx.rollbackSnapshots
+        );
+      }
+
       const criticOutcome = await this.runCriticGate({
         sessionId,
         opts,
@@ -218,6 +233,23 @@ export class PrismEngine {
       }
       if (criticOutcome === "approved") criticRound += 1;
       break;
+    }
+
+    // V0.4.3: Transactional Pre-Critic Rollback Guard — Critic rework can NEVER regress already-passing code
+    if (preCriticCheckpoint?.verifiedPassed && criticRound > 0 && opts.verifyCommand) {
+      let postPassed = false;
+      try {
+        execSync(opts.verifyCommand, { cwd: this.config.workspaceDir, stdio: "pipe", timeout: 30_000 });
+        postPassed = true;
+      } catch {
+        postPassed = false;
+      }
+      if (!postPassed) {
+        const restored = restoreWorkspaceCheckpoint(preCriticCheckpoint);
+        criticRolledBack = true;
+        log(`[critic:rollback] Rework regressed passing tests; atomically restored ${restored} file(s) from Pre-Critic checkpoint.`);
+        this.store.logEvent(sessionId, "critic_rollback", "critic", null, { restored });
+      }
     }
 
     if (!finalOutput) {
@@ -252,6 +284,7 @@ export class PrismEngine {
       topology,
       finalOutput,
       criticReports,
+      criticRolledBack,
       gating,
       strayUntrackedFiles,
       totalUsd: ledger.totalUsd,

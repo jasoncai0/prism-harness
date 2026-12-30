@@ -75,7 +75,7 @@ export function listUntrackedFiles(workspaceDir: string): string[] {
     for (const raw of out.split("\n")) {
       if (!raw.startsWith("?? ")) continue;
       const rel = raw.slice(3).trim().replace(/^"|"$/g, "");
-      if (!rel || rel.startsWith(".prism/")) continue;
+      if (!rel || rel.startsWith(".prism/") || rel.startsWith("__pycache__/") || rel.endsWith("/")) continue;
       files.push(rel);
     }
     return files;

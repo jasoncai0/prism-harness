@@ -1,48 +1,49 @@
-# Aider Polyglot Official Public Benchmark (32 Tasks: 16 Python + 16 Go)
+# Aider Polyglot Official Public Benchmark (32 Tasks: DSH vs Prism G2 vs Prism G3)
 
-Generated: 2026-12-30T05:07:10.054Z
+Generated: 2026-12-30T05:23:43.693Z
 Source: https://github.com/Aider-AI/polyglot-benchmark (pristine official tests restored prior to grading; .meta/ stripped)
 
 ## Summary
 
-| Group | Total Resolve | Python (16) | Go (16) | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic Triggered |
+| Group | Total Resolve | Python (16) | Go (16) | Avg Cost (USD) | Avg Time | Avg DeepSeek KV Hit | Critic (Rollbacks) |
 | :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: |
-| G2_SINGLE_DEEPSEEK | 30/32 (93.8%) | 15/16 | 15/16 | $0.0065 | 8.8s | 80.2% | 0 |
-| G3_CROSS_GLM4PLUS | 29/32 (90.6%) | 15/16 | 14/16 | $0.0061 | 9.4s | 88.2% | 7 |
+| DSH_OFFICIAL | 32/32 (100.0%) | 16/16 | 16/16 | N/A | 13.8s | N/A | 0 (rb=0) |
+| G2_SINGLE_DEEPSEEK | 28/32 (87.5%) | 14/16 | 14/16 | $0.0055 | 10.5s | 90.7% | 0 (rb=0) |
+| G3_CROSS_GLM4PLUS | 30/32 (93.8%) | 15/16 | 15/16 | $0.0059 | 10.8s | 90.5% | 8 (rb=0) |
 
 ## Per-Task Breakdown
 
-| Task | G2 Pass / Cost / KV | G3 Pass / Cost / KV / Critic |
-| :--- | :---: | :---: |
-| `go/alphametics` | PASS / $0.0113 / 90% | PASS / $0.0166 / 92% / C=ON |
-| `go/beer-song` | PASS / $0.0068 / 84% | PASS / $0.0067 / 93% / C=OFF |
-| `go/book-store` | PASS / $0.0107 / 89% | PASS / $0.0069 / 91% / C=OFF |
-| `go/bottle-song` | PASS / $0.0057 / 82% | PASS / $0.0082 / 90% / C=OFF |
-| `go/bowling` | FAIL / $0.0149 / 90% | PASS / $0.0117 / 88% / C=ON |
-| `go/connect` | PASS / $0.0086 / 90% | PASS / $0.0088 / 94% / C=ON |
-| `go/counter` | PASS / $0.0028 / 77% | PASS / $0.0009 / 79% / C=OFF |
-| `go/crypto-square` | PASS / $0.0022 / 74% | PASS / $0.0020 / 84% / C=OFF |
-| `go/dnd-character` | PASS / $0.0028 / 78% | PASS / $0.0051 / 92% / C=OFF |
-| `go/dominoes` | PASS / $0.0043 / 82% | PASS / $0.0038 / 95% / C=OFF |
-| `go/error-handling` | PASS / $0.0027 / 72% | PASS / $0.0041 / 88% / C=OFF |
-| `go/food-chain` | PASS / $0.0028 / 75% | PASS / $0.0026 / 83% / C=OFF |
-| `go/forth` | PASS / $0.0129 / 90% | FAIL / $0.0173 / 92% / C=ON |
-| `go/hexadecimal` | PASS / $0.0023 / 72% | PASS / $0.0033 / 87% / C=OFF |
-| `go/kindergarten-garden` | PASS / $0.0039 / 77% | PASS / $0.0033 / 79% / C=OFF |
-| `go/ledger` | PASS / $0.0180 / 92% | FAIL / $0.0199 / 94% / C=ON |
-| `python/affine-cipher` | PASS / $0.0027 / 75% | PASS / $0.0021 / 94% / C=OFF |
-| `python/beer-song` | PASS / $0.0050 / 74% | PASS / $0.0032 / 97% / C=OFF |
-| `python/book-store` | PASS / $0.0024 / 71% | PASS / $0.0017 / 89% / C=OFF |
-| `python/bottle-song` | PASS / $0.0038 / 81% | PASS / $0.0023 / 82% / C=OFF |
-| `python/bowling` | PASS / $0.0158 / 93% | FAIL / $0.0180 / 93% / C=ON |
-| `python/connect` | FAIL / $0.0121 / 91% | PASS / $0.0079 / 92% / C=OFF |
-| `python/dominoes` | PASS / $0.0070 / 85% | PASS / $0.0046 / 86% / C=OFF |
-| `python/dot-dsl` | PASS / $0.0026 / 74% | PASS / $0.0022 / 94% / C=OFF |
-| `python/food-chain` | PASS / $0.0042 / 78% | PASS / $0.0025 / 82% / C=OFF |
-| `python/forth` | PASS / $0.0183 / 93% | PASS / $0.0076 / 87% / C=ON |
-| `python/go-counting` | PASS / $0.0033 / 72% | PASS / $0.0028 / 84% / C=OFF |
-| `python/grade-school` | PASS / $0.0031 / 72% | PASS / $0.0028 / 78% / C=OFF |
-| `python/grep` | PASS / $0.0033 / 70% | PASS / $0.0087 / 88% / C=OFF |
-| `python/hangman` | PASS / $0.0023 / 73% | PASS / $0.0022 / 82% / C=OFF |
-| `python/list-ops` | PASS / $0.0029 / 77% | PASS / $0.0024 / 78% / C=OFF |
-| `python/paasio` | PASS / $0.0061 / 75% | PASS / $0.0042 / 97% / C=OFF |
+| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism + glm-4-plus + Rollback) |
+| :--- | :---: | :---: | :---: |
+| `go/alphametics` | PASS / 43.3s | FAIL / $0.0143 / 93% | PASS / $0.0068 / 96% / C=ON |
+| `go/beer-song` | PASS / 21.2s | PASS / $0.0050 / 92% | PASS / $0.0121 / 95% / C=OFF |
+| `go/book-store` | PASS / 8.8s | PASS / $0.0036 / 93% | PASS / $0.0036 / 88% / C=OFF |
+| `go/bottle-song` | PASS / 6.8s | PASS / $0.0025 / 80% | PASS / $0.0024 / 93% / C=OFF |
+| `go/bowling` | PASS / 13.0s | PASS / $0.0123 / 92% | PASS / $0.0210 / 93% / C=ON |
+| `go/connect` | PASS / 15.2s | PASS / $0.0040 / 93% | PASS / $0.0078 / 92% / C=ON |
+| `go/counter` | PASS / 76.3s | PASS / $0.0096 / 92% | PASS / $0.0009 / 78% / C=OFF |
+| `go/crypto-square` | PASS / 6.7s | PASS / $0.0040 / 85% | PASS / $0.0017 / 92% / C=OFF |
+| `go/dnd-character` | PASS / 9.8s | PASS / $0.0018 / 93% | PASS / $0.0032 / 86% / C=OFF |
+| `go/dominoes` | PASS / 9.8s | PASS / $0.0026 / 94% | FAIL / $0.0164 / 96% / C=ON |
+| `go/error-handling` | PASS / 12.6s | PASS / $0.0058 / 89% | PASS / $0.0034 / 85% / C=OFF |
+| `go/food-chain` | PASS / 7.8s | PASS / $0.0033 / 93% | PASS / $0.0060 / 91% / C=OFF |
+| `go/forth` | PASS / 21.5s | PASS / $0.0167 / 94% | PASS / $0.0129 / 92% / C=ON |
+| `go/hexadecimal` | PASS / 9.7s | PASS / $0.0018 / 90% | PASS / $0.0031 / 90% / C=OFF |
+| `go/kindergarten-garden` | PASS / 8.6s | PASS / $0.0027 / 94% | PASS / $0.0026 / 95% / C=OFF |
+| `go/ledger` | PASS / 27.3s | FAIL / $0.0158 / 93% | PASS / $0.0163 / 96% / C=ON |
+| `python/affine-cipher` | PASS / 7.5s | PASS / $0.0020 / 94% | PASS / $0.0021 / 92% / C=OFF |
+| `python/beer-song` | PASS / 7.0s | PASS / $0.0052 / 87% | PASS / $0.0049 / 86% / C=OFF |
+| `python/book-store` | PASS / 7.3s | PASS / $0.0021 / 83% | PASS / $0.0021 / 89% / C=OFF |
+| `python/bottle-song` | PASS / 8.6s | PASS / $0.0019 / 82% | PASS / $0.0020 / 83% / C=OFF |
+| `python/bowling` | PASS / 15.5s | FAIL / $0.0199 / 93% | FAIL / $0.0165 / 93% / C=ON |
+| `python/connect` | PASS / 7.0s | PASS / $0.0023 / 83% | PASS / $0.0021 / 92% / C=OFF |
+| `python/dominoes` | PASS / 9.5s | PASS / $0.0036 / 94% | PASS / $0.0020 / 93% / C=OFF |
+| `python/dot-dsl` | PASS / 6.3s | PASS / $0.0035 / 85% | PASS / $0.0026 / 92% / C=OFF |
+| `python/food-chain` | PASS / 7.3s | PASS / $0.0022 / 93% | PASS / $0.0040 / 88% / C=OFF |
+| `python/forth` | PASS / 14.4s | FAIL / $0.0109 / 95% | PASS / $0.0047 / 96% / C=ON |
+| `python/go-counting` | PASS / 8.2s | PASS / $0.0029 / 94% | PASS / $0.0035 / 93% / C=OFF |
+| `python/grade-school` | PASS / 6.0s | PASS / $0.0024 / 82% | PASS / $0.0022 / 79% / C=OFF |
+| `python/grep` | PASS / 4.8s | PASS / $0.0023 / 96% | PASS / $0.0023 / 95% / C=OFF |
+| `python/hangman` | PASS / 6.6s | PASS / $0.0018 / 92% | PASS / $0.0021 / 91% / C=OFF |
+| `python/list-ops` | PASS / 6.2s | PASS / $0.0020 / 90% | PASS / $0.0019 / 84% / C=OFF |
+| `python/paasio` | PASS / 21.3s | PASS / $0.0046 / 97% | PASS / $0.0141 / 92% / C=OFF |

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from "../src/core/checkpoint.js";
 import { LaneContext } from "../src/core/context.js";
 import {
   buildFallbackDiffFromSnapshots,
@@ -300,6 +301,23 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     expect(fallbackDiff).toContain("+++ b/bad.ts");
     expect(isHighDensityTask("Fix parseCsv per RFC 4180")).toBe(true);
     expect(isHighDensityTask("Update README typo")).toBe(false);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("captures and restores Pre-Critic transactional checkpoint on broken rework (V0.4.3)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-ckpt-"));
+    const f = path.join(tmpDir, "ok.mjs");
+    fs.writeFileSync(f, "export const x = 42;\n", "utf8");
+    const tracked = new Map<string, string | null>([[f, "export const x = 0;\n"]]);
+
+    const ckpt = captureWorkspaceCheckpoint(tmpDir, "node -e 'process.exit(0)'", tracked);
+    expect(ckpt.verifiedPassed).toBe(true);
+
+    // Simulate broken rework
+    fs.writeFileSync(f, "export const x = BROKEN(((\n", "utf8");
+    expect(restoreWorkspaceCheckpoint(ckpt)).toBe(1);
+    expect(fs.readFileSync(f, "utf8")).toBe("export const x = 42;\n");
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
