@@ -265,7 +265,7 @@ async function runPrismTrial(
       enableAdaptiveReasoner: group === "G3_CROSS_GLM4PLUS",
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
-      maxMainTurns: group === "G3_CROSS_GLM4PLUS" ? 16 : 14,
+      maxMainTurns: 20,
       thinkingBudget: "medium",
     });
 

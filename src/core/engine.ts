@@ -158,11 +158,11 @@ export class PrismEngine {
     }
 
     // Phase B: Lane-Sticky Main Execution Loop (DeepSeek)
+    // Keep staticSystem 100% invariant across tasks/workspaces to preserve 90%+ cross-task KV Cache hits.
     const mainTools = ToolRegistry.forLane("main");
     const staticSystem = [
       "You are Prism Main Lane, an autonomous software engineering agent.",
-      `Workspace directory: ${this.config.workspaceDir} (all relative paths and run_shell commands already run inside this directory; never cd to guessed paths).`,
-      "Prefer code_outline before reading huge files. Follow minimal, verified edits, always run tests after modifying code, and stop immediately once all tests pass without unnecessary rewrites.",
+      "Prefer code_outline before reading huge files. Read small files (<300 lines) in a single read_file call rather than tiny chunks. Follow minimal, verified edits, always run tests after modifying code, and stop immediately once all tests pass without unnecessary rewrites.",
       mainAdapter.getPromptDialect("main"),
     ].join("\n\n");
 
@@ -183,6 +183,7 @@ export class PrismEngine {
     let reasonerEscalated = false;
     let verifyRescueUsed = false;
     let wrapUpEscapeUsed = false;
+    let stuckCoachInjected = false;
     let consecutiveShellFailures = 0;
 
     for (let turn = 1; turn <= turnBudget; turn++) {
@@ -297,6 +298,19 @@ export class PrismEngine {
         this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
         if (batchStats.shellFailed) {
           consecutiveShellFailures += 1;
+          if (consecutiveShellFailures >= 2 && !stuckCoachInjected) {
+            stuckCoachInjected = true;
+            mainCtx.appendTailNotice(
+              "2 consecutive test/shell runs failed. Stop trial-and-error edits: read the relevant file in full if needed, explicitly state the exact root cause in 1–2 sentences (e.g. recursion cycle, edge-case condition), then apply one clean fix and re-run the test without truncating the error head."
+            );
+            tracer.addInstantSpan({
+              name: "harness:stuck_coach (2 shell fails)",
+              type: "harness",
+              layer: "Orchestrator",
+              status: "warn",
+              summary: `consecutiveShellFailures=${consecutiveShellFailures}`,
+            });
+          }
           if (allowAdaptiveReasoner && !reasonerEscalated && consecutiveShellFailures >= 2) {
             activeThinkingBudget = "high";
             reasonerEscalated = true;
@@ -575,9 +589,10 @@ export class PrismEngine {
         return;
       }
     }
+    const cwdHint = `Workspace directory: ${this.config.workspaceDir} (all relative paths and run_shell commands already execute here; never cd to guessed paths).`;
     const initialUserMsg = explorePointers
-      ? `Task:\n${opts.task}\n\n[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`
-      : `Task:\n${opts.task}`;
+      ? `${cwdHint}\n\nTask:\n${opts.task}\n\n[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`
+      : `${cwdHint}\n\nTask:\n${opts.task}`;
     mainCtx.append({ role: "user", content: initialUserMsg });
   }
 
