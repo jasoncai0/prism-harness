@@ -466,8 +466,8 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
     "",
     "## Per-Task Breakdown",
     "",
-    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism Single-Lane) | G3_BON2 (V0.7 Cross-Test BoN-2) |",
-    "| :--- | :---: | :---: | :---: | :---: |",
+    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism Single-Lane) | G3_BON2 (V0.7 BoN-2) | G3_ADAPTIVE_BON2 (V0.7.1) |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: |",
   ];
 
   const taskIds = [...new Set(results.map((r) => r.id))].sort();
@@ -476,6 +476,7 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
     const g2 = results.find((r) => r.id === id && r.group === "G2_SINGLE_DEEPSEEK");
     const g3 = results.find((r) => r.id === id && r.group === "G3_CROSS_GLM4PLUS");
     const bon = results.find((r) => r.id === id && r.group === "G3_BON2");
+    const abon = results.find((r) => r.id === id && r.group === "G3_ADAPTIVE_BON2");
     const fmtDsh = (r?: HardTrial) => (r ? `${r.passed ? "PASS" : "FAIL"} / ${r.elapsedSec.toFixed(1)}s` : "-");
     const fmtG2 = (r?: HardTrial) =>
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}%` : "-";
@@ -485,7 +486,9 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
         : "-";
     const fmtBon = (r?: HardTrial) =>
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${r.elapsedSec.toFixed(1)}s` : "-";
-    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} | ${fmtBon(bon)} |`);
+    const fmtAbon = (r?: HardTrial) =>
+      r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${r.elapsedSec.toFixed(1)}s (${r.reasonerEscalated ? "2x" : "1x"})` : "-";
+    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} | ${fmtBon(bon)} | ${fmtAbon(abon)} |`);
   }
 
   fs.writeFileSync(path.join(outDir, `${baseName}.md`), md.join("\n") + "\n", "utf8");
