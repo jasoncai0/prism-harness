@@ -380,10 +380,12 @@ export class PrismEngine {
       return "skipped";
     }
 
-    const criticAdapter = this.adapters.glm.isConfigured()
-      ? this.adapters.glm
-      : this.adapters.kimi.isConfigured()
-        ? this.adapters.kimi
+    const primaryCritic = this.config.criticProvider === "kimi" ? this.adapters.kimi : this.adapters.glm;
+    const fallbackCritic = this.config.criticProvider === "kimi" ? this.adapters.glm : this.adapters.kimi;
+    const criticAdapter = primaryCritic.isConfigured()
+      ? primaryCritic
+      : fallbackCritic.isConfigured()
+        ? fallbackCritic
         : null;
     if (!criticAdapter) return "skipped";
 

@@ -26,6 +26,7 @@ export interface PrismConfig {
   maxUsdPerTask: number;
   maxWallClockSec: number;
   maxCriticRounds: number;
+  criticProvider: "glm" | "kimi";
   providers: Record<ProviderId, ProviderConfig>;
 }
 
@@ -37,6 +38,7 @@ export function loadConfig(workspaceDir = process.cwd(), envPath?: string): Pris
     maxUsdPerTask: Number(process.env.PRISM_MAX_USD_PER_TASK ?? "1.0"),
     maxWallClockSec: Number(process.env.PRISM_MAX_WALL_CLOCK_SEC ?? "600"),
     maxCriticRounds: Number(process.env.PRISM_MAX_CRITIC_ROUNDS ?? "2"),
+    criticProvider: process.env.PRISM_CRITIC_PROVIDER === "kimi" ? "kimi" : "glm",
     providers: {
       deepseek: {
         id: "deepseek",

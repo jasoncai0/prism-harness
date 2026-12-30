@@ -81,7 +81,8 @@ class _BasePrismHarborAgent(BaseAgent):
             "ZHIPU_BASE_URL": os.environ.get("ZHIPU_BASE_URL", "https://open.bigmodel.cn/api/paas/v4"),
             "ZHIPU_MODEL": os.environ.get("ZHIPU_MODEL", "glm-4-flash"),
             "KIMI_BASE_URL": os.environ.get("KIMI_BASE_URL", "https://api.moonshot.cn/v1"),
-            "KIMI_MODEL": os.environ.get("KIMI_MODEL", "kimi-k3.2-flash"),
+            "KIMI_MODEL": getattr(self, "kimi_model_override", None) or os.environ.get("KIMI_MODEL", "kimi-k3.2-flash"),
+            "PRISM_CRITIC_PROVIDER": getattr(self, "critic_provider", None) or os.environ.get("PRISM_CRITIC_PROVIDER", "glm"),
             "PRISM_MAX_USD_PER_TASK": os.environ.get("PRISM_MAX_USD_PER_TASK", "1.00"),
             "PRISM_MAX_WALL_CLOCK_SEC": os.environ.get("PRISM_MAX_WALL_CLOCK_SEC", "480"),
         }
@@ -153,3 +154,16 @@ class PrismG3SchemeAAgent(_BasePrismHarborAgent):
     @staticmethod
     def name() -> str:
         return "prism-g3-scheme-a"
+
+
+class PrismG3KimiCriticAgent(_BasePrismHarborAgent):
+    """G3-StrongCritic: DeepSeek Main Lane + kimi-k3 Heterogeneous Critic."""
+
+    enable_explore = True
+    enable_critic = True
+    critic_provider = "kimi"
+    kimi_model_override = "kimi-k3"
+
+    @staticmethod
+    def name() -> str:
+        return "prism-g3-kimi-critic"
