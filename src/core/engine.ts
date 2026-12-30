@@ -9,6 +9,7 @@ import { ToolRegistry } from "../tools/registry.js";
 import { isWriteLevel, repairAndParseToolArgs, type ToolExecutionContext } from "../tools/types.js";
 import { LaneContext } from "./context.js";
 import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint, type WorkspaceCheckpoint } from "./checkpoint.js";
+import { hasZeroTestsExecuted, runAdversarialTestAudit } from "./adversarial-test.js";
 import {
   buildFallbackDiffFromSnapshots,
   countWorkspaceSourceFiles,
@@ -17,6 +18,7 @@ import {
   isGitRepository,
   isHighDensityTask,
   listUntrackedFiles,
+  shouldUseReasonerEntry,
   type GatingDecisions,
   type GatingPolicy,
 } from "./gating.js";
@@ -47,6 +49,12 @@ export interface RunTaskOptions {
   verifyCommand?: string;
   /** Auto-escalate main lane to deepseek-reasoner on repeated shell failures or failed verification (default true, V0.5) */
   enableAdaptiveReasoner?: boolean;
+  /** V0.6 P0 #1: Run heterogeneous adversarial self-test generation (GLM writes spec-driven tests executed by compiler) */
+  enableAdversarialTests?: boolean;
+  /** V0.6 P0 #2: Reject exit_code=0 when 0 tests actually executed (prevents Hidden-Test false-green exits) */
+  requireNonZeroTests?: boolean;
+  /** V0.6 P1: Enable Dual-Entry Routing (high-complexity tasks start Turn 1 directly on deepseek-reasoner) */
+  enableDualEntry?: boolean;
   maxMainTurns?: number;
   thinkingBudget?: ThinkingBudget;
   resumeSessionId?: string;
@@ -162,7 +170,7 @@ export class PrismEngine {
     const mainTools = ToolRegistry.forLane("main");
     const staticSystem = [
       "You are Prism Main Lane, an autonomous software engineering agent.",
-      "Prefer code_outline before reading huge files. Read small files (<300 lines) in a single read_file call rather than tiny chunks. Follow minimal, verified edits, always run tests after modifying code, and stop immediately once all tests pass without unnecessary rewrites.",
+      "Prefer code_outline before reading huge files. Read small files (<300 lines) in a single read_file call rather than tiny chunks. Follow minimal, verified edits, always run tests after modifying code, write any self-tests inside #[cfg(test)] mod self_tests in the solution file rather than stray tests/selftest.rs files, and stop immediately once all tests pass without unnecessary rewrites.",
       mainAdapter.getPromptDialect("main"),
     ].join("\n\n");
 
@@ -181,8 +189,24 @@ export class PrismEngine {
     const allowAdaptiveReasoner = opts.enableAdaptiveReasoner !== false;
     let activeThinkingBudget: ThinkingBudget = opts.thinkingBudget ?? "medium";
     let reasonerEscalated = false;
+    if (opts.enableDualEntry && activeThinkingBudget !== "high") {
+      const entry = shouldUseReasonerEntry(opts.task, this.config.workspaceDir);
+      if (entry.useReasoner) {
+        activeThinkingBudget = "high";
+        reasonerEscalated = true;
+        log(`[dual_entry] Starting Turn 1 directly on deepseek-reasoner (${entry.reason}).`);
+        tracer.addInstantSpan({
+          name: "dual_entry:deepseek-reasoner",
+          type: "harness",
+          layer: "Orchestrator",
+          status: "ok",
+          summary: entry.reason,
+        });
+      }
+    }
     let verifyRescueUsed = false;
     let wrapUpEscapeUsed = false;
+    let adversarialAuditUsed = false;
     let stuckCoachInjected = false;
     let consecutiveShellFailures = 0;
 
@@ -357,24 +381,27 @@ export class PrismEngine {
             });
             if (wrapOutcome === "rework") {
               criticRound += 1;
-              turnBudget += 2;
+              const lastActionable =
+                criticReports.at(-1)?.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug").length ?? 1;
+              const bonusTurns = Math.min(5, 2 + lastActionable);
+              turnBudget += bonusTurns;
               if (allowAdaptiveReasoner) {
                 activeThinkingBudget = "high";
                 reasonerEscalated = true;
               }
-              log(`[critic:rework_escape] Wrap-up Critic found Blocker/Bug; granted +2 rework turns (budget=${turnBudget}) on ${activeThinkingBudget === "high" ? "deepseek-reasoner" : "deepseek-chat"}.`);
+              log(`[critic:rework_escape] Wrap-up Critic found ${lastActionable} Blocker/Bug(s); granted +${bonusTurns} rework turns (budget=${turnBudget}) on ${activeThinkingBudget === "high" ? "deepseek-reasoner" : "deepseek-chat"}.`);
               tracer.addInstantSpan({
-                name: "harness:wrapup_rework_escape (+2 turns)",
+                name: `harness:wrapup_rework_escape (+${bonusTurns} turns)`,
                 type: "harness",
                 layer: "Orchestrator",
                 status: "warn",
-                summary: `turnBudget=${turnBudget}, reasoner=${reasonerEscalated}`,
+                summary: `actionable=${lastActionable}, turnBudget=${turnBudget}, reasoner=${reasonerEscalated}`,
               });
               continue;
             }
             if (wrapOutcome === "approved") criticRound += 1;
           } else if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
-            const vRes = this.runDeterministicVerify(opts.verifyCommand);
+            const vRes = this.runDeterministicVerify(opts.verifyCommand, Boolean(opts.requireNonZeroTests));
             if (!vRes.passed) {
               verifyRescueUsed = true;
               wrapUpEscapeUsed = true;
@@ -401,27 +428,74 @@ export class PrismEngine {
 
       finalOutput = res.content;
 
-      // V0.5 P0 #3: Deterministic Pre-Exit Verification Gate — if verifyCommand fails, escalate to deepseek-reasoner once
-      if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
-        const vRes = this.runDeterministicVerify(opts.verifyCommand);
+      // V0.5 P0 #3 + V0.6 P0 #2: Deterministic Pre-Exit Verification Gate (incl. 0-Test False-Green Guard)
+      if (opts.verifyCommand && !verifyRescueUsed) {
+        const vRes = this.runDeterministicVerify(opts.verifyCommand, Boolean(opts.requireNonZeroTests));
         if (!vRes.passed) {
           verifyRescueUsed = true;
-          activeThinkingBudget = "high";
-          reasonerEscalated = true;
+          if (allowAdaptiveReasoner) {
+            activeThinkingBudget = "high";
+            reasonerEscalated = true;
+          }
           if (turnBudget - turn < 3) turnBudget = turn + 3;
           finalOutput = "";
-          mainCtx.appendTailNotice(
-            `Deterministic verification (\`${opts.verifyCommand}\`) FAILED:\n${vRes.output}\nAnalyze the root cause carefully and fix the code before finishing.`
-          );
-          log(`[escalate:reasoner] Pre-exit verification failed — escalating to deepseek-reasoner (budget=${turnBudget}).`);
+          const notice = vRes.zeroTests
+            ? `ZERO_TESTS_EXECUTED: \`${opts.verifyCommand}\` ran 0 tests! Before finishing, add thorough \`#[cfg(test)] mod self_tests\` unit tests covering specification edge cases in your solution file and run \`${opts.verifyCommand}\` until all tests pass.`
+            : `Deterministic verification (\`${opts.verifyCommand}\`) FAILED:\n${vRes.output}\nAnalyze the root cause carefully and fix the code before finishing.`;
+          mainCtx.appendTailNotice(notice);
+          log(`[verify_gate] Pre-exit check failed (zeroTests=${Boolean(vRes.zeroTests)}) — continuing (budget=${turnBudget}).`);
           tracer.addInstantSpan({
-            name: "escalate:deepseek-reasoner (pre_exit_verify_fail)",
+            name: vRes.zeroTests ? "harness:zero_test_guard" : "escalate:deepseek-reasoner (pre_exit_verify_fail)",
             type: "harness",
             layer: "Orchestrator",
             status: "warn",
             summary: vRes.output.slice(0, 140).replace(/\n/g, " "),
           });
           continue;
+        }
+      }
+
+      // V0.6 P0 #1: Heterogeneous Adversarial Self-Test Audit (GLM writes executable spec-edge tests)
+      if (opts.enableAdversarialTests && !adversarialAuditUsed) {
+        const advAdapter = this.adapters.glm.isConfigured() ? this.adapters.glm : null;
+        if (advAdapter) {
+          adversarialAuditUsed = true;
+          const advSpanId = tracer.startSpan({
+            name: `adversarial_test:${advAdapter.id}`,
+            type: "critic",
+            layer: "Critic",
+            provider: advAdapter.id,
+            model: this.config.providers[advAdapter.id].model,
+          });
+          try {
+            const adv = await runAdversarialTestAudit({
+              workspaceDir: this.config.workspaceDir,
+              task: opts.task,
+              adapter: advAdapter,
+              ledger,
+              signal: opts.signal,
+            });
+            tracer.endSpan(advSpanId, {
+              status: adv.status === "caught_bug" ? "warn" : "ok",
+              summary: `status=${adv.status}${adv.reason ? ` (${adv.reason.slice(0, 80)})` : ""}`,
+              detail: adv.failureOutput ?? adv.testCode?.slice(0, 1500),
+            });
+            log(`[adversarial:${advAdapter.id}] status=${adv.status}`);
+            if (adv.status === "caught_bug" && adv.failureOutput) {
+              if (allowAdaptiveReasoner) {
+                activeThinkingBudget = "high";
+                reasonerEscalated = true;
+              }
+              if (turnBudget - turn < 4) turnBudget = turn + 4;
+              finalOutput = "";
+              mainCtx.appendTailNotice(
+                `An independent adversarial spec test suite compiled and FAILED on your solution:\n${adv.failureOutput}\n\nVerify whether this exposes a real specification bug in your solution (ignore only if the test itself contradicts the spec). If it is a real bug, fix your solution and re-run \`${opts.verifyCommand ?? "tests"}\`.`
+              );
+              continue;
+            }
+          } catch (err) {
+            tracer.endSpan(advSpanId, { status: "warn", detail: (err as Error).message });
+          }
         }
       }
 
@@ -596,7 +670,10 @@ export class PrismEngine {
     mainCtx.append({ role: "user", content: initialUserMsg });
   }
 
-  private runDeterministicVerify(verifyCommand: string): { passed: boolean; output: string } {
+  private runDeterministicVerify(
+    verifyCommand: string,
+    requireNonZeroTests = false
+  ): { passed: boolean; zeroTests?: boolean; output: string } {
     try {
       const out = execSync(verifyCommand, {
         cwd: this.config.workspaceDir,
@@ -604,6 +681,9 @@ export class PrismEngine {
         timeout: 30_000,
         stdio: ["pipe", "pipe", "pipe"],
       });
+      if (requireNonZeroTests && hasZeroTestsExecuted(out)) {
+        return { passed: false, zeroTests: true, output: `ZERO_TESTS_EXECUTED: ${out.slice(-600)}` };
+      }
       return { passed: true, output: out.slice(-1000) };
     } catch (err: unknown) {
       const e = err as { stdout?: string; stderr?: string; message?: string };

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint } from "../src/core/checkpoint.js";
+import { classifyAdversarialRunError, extractCodeBlock, hasZeroTestsExecuted } from "../src/core/adversarial-test.js";
 import { buildDshTraceDocument, TraceCollector } from "../src/core/trace.js";
 import { LaneContext } from "../src/core/context.js";
 import {
@@ -11,6 +12,7 @@ import {
   countWorkspaceSourceFiles,
   inspectGitDiffStats,
   isHighDensityTask,
+  shouldUseReasonerEntry,
 } from "../src/core/gating.js";
 import { TaskLedger } from "../src/core/ledger.js";
 import { toWireMessages, toWireTools } from "../src/providers/openai-compat.js";
@@ -360,5 +362,28 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     expect(dshDoc.spans.some((s) => s.type === "tool" && s.name === "tool:bash")).toBe(true);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("enforces 0-test guard, adversarial error classification, and Dual-Entry routing (V0.6 P0+P1)", () => {
+    // 0-Test False-Green Guard
+    expect(hasZeroTestsExecuted("running 0 tests\ntest result: ok. 0 passed; 0 failed")).toBe(true);
+    expect(
+      hasZeroTestsExecuted(
+        "running 5 tests\ntest result: ok. 5 passed; 0 failed\nDoc-tests foo\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed"
+      )
+    ).toBe(false);
+
+    // Adversarial compile vs runtime classification
+    expect(classifyAdversarialRunError("rust", "error[E0425]: cannot find value\nerror: could not compile `foo`")).toBe(
+      "compile_error"
+    );
+    expect(
+      classifyAdversarialRunError("rust", "thread 't1' panicked at assertion failed\ntest result: FAILED. 0 passed; 1 failed")
+    ).toBe("runtime_failure");
+    expect(extractCodeBlock("```rust\n#[test]\nfn a() {}\n```")).toBe("#[test]\nfn a() {}");
+
+    // Dual-Entry Routing classifier
+    expect(shouldUseReasonerEntry("Solve rust doubly-linked-list with unsafe pointers").useReasoner).toBe(true);
+    expect(shouldUseReasonerEntry("Update README typo").useReasoner).toBe(false);
   });
 });
