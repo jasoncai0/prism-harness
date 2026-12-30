@@ -257,6 +257,11 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     const longLog = `${"PASS line\n".repeat(1000)}FINAL_FAIL: AssertionError at line 42`;
     const truncated = smartTruncateOutput(longLog, 500);
     expect(truncated).toContain("FINAL_FAIL: AssertionError at line 42");
+
+    // V0.5 P0 #1: pipefail must propagate upstream non-zero exit code through pipes (e.g. unittest ... | tail)
+    const pipedFail = await runShellTool.execute({ command: "false | cat" }, ctx);
+    expect(pipedFail.isError).toBe(true);
+    expect(pipedFail.exitCode).not.toBe(0);
   });
 
   it("counts BOTH tracked diffs and newly created untracked files for Critic gating (V0.2 P0 #1)", () => {

@@ -31,6 +31,7 @@ interface PolyglotTrial {
   deepseekKvHitRate: number;
   criticTriggered: boolean;
   criticRolledBack: boolean;
+  reasonerEscalated: boolean;
   criticRounds: number;
   trippedBreaker?: string;
   tracePath?: string;
@@ -219,6 +220,7 @@ async function runDshTrial(ex: PolyglotExercise, traceDir: string): Promise<Poly
       deepseekKvHitRate: 0,
       criticTriggered: false,
       criticRolledBack: false,
+      reasonerEscalated: false,
       criticRounds: 0,
       trippedBreaker: credErr,
       tracePath: path.relative(process.cwd(), traceFile),
@@ -260,9 +262,10 @@ async function runPrismTrial(
         `All official tests in \`${ex.verifyCmd}\` must pass`,
       ],
       verifyCommand: ex.verifyCmd,
+      enableAdaptiveReasoner: group === "G3_CROSS_GLM4PLUS",
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
-      maxMainTurns: 14,
+      maxMainTurns: group === "G3_CROSS_GLM4PLUS" ? 16 : 14,
       thinkingBudget: "medium",
     });
 
@@ -277,6 +280,7 @@ async function runPrismTrial(
       deepseekKvHitRate: res.kvCacheSummary.deepseek.hitRate,
       criticTriggered: res.gating.criticTriggered,
       criticRolledBack: res.criticRolledBack,
+      reasonerEscalated: res.reasonerEscalated,
       criticRounds: res.criticReports.length,
       trippedBreaker: res.trippedBreaker,
       tracePath: path.relative(process.cwd(), traceFile),
@@ -292,6 +296,7 @@ async function runPrismTrial(
       deepseekKvHitRate: 0,
       criticTriggered: false,
       criticRolledBack: false,
+      reasonerEscalated: false,
       criticRounds: 0,
       trippedBreaker: `ERROR: ${(err as Error).message.slice(0, 120)}`,
     };
@@ -334,9 +339,10 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
       const avgKv = (rows.reduce((s, r) => s + r.deepseekKvHitRate, 0) / n) * 100;
       const criticHits = rows.filter((r) => r.criticTriggered).length;
       const rollbacks = rows.filter((r) => r.criticRolledBack).length;
+      const escalations = rows.filter((r) => r.reasonerEscalated).length;
       const costCol = g === "DSH_OFFICIAL" ? "N/A" : `$${avgUsd.toFixed(4)}`;
       const kvCol = g === "DSH_OFFICIAL" ? "N/A" : `${avgKv.toFixed(1)}%`;
-      return `| ${g} | ${passed}/${rows.length} (${((passed / n) * 100).toFixed(1)}%) | ${pyPass}/${pyTotal} | ${goPass}/${goTotal} | ${costCol} | ${avgSec.toFixed(1)}s | ${kvCol} | ${criticHits} (rb=${rollbacks}) |`;
+      return `| ${g} | ${passed}/${rows.length} (${((passed / n) * 100).toFixed(1)}%) | ${pyPass}/${pyTotal} | ${goPass}/${goTotal} | ${costCol} | ${avgSec.toFixed(1)}s | ${kvCol} | ${criticHits} (rb=${rollbacks}, esc=${escalations}) |`;
     });
 
   const md = [
@@ -367,7 +373,7 @@ function writeReport(results: PolyglotTrial[], outDir: string): void {
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}%` : "-";
     const fmtG3 = (r?: PolyglotTrial) =>
       r
-        ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}% / C=${r.criticTriggered ? "ON" : "OFF"}${r.criticRolledBack ? "(RB)" : ""}`
+        ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}% / C=${r.criticTriggered ? "ON" : "OFF"}${r.criticRolledBack ? "(RB)" : ""}${r.reasonerEscalated ? "(R1)" : ""}`
         : "-";
     md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} |`);
   }
@@ -409,7 +415,7 @@ async function main(): Promise<void> {
     const groupResults = await runPool(exercises, concurrency, async (ex) => {
       const rec = await runPrismTrial(group, ex, envPath, traceDir);
       console.log(
-        `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}`
+        `[${group}] ${rec.id.padEnd(28)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}${rec.reasonerEscalated ? "(R1)" : ""}`
       );
       return rec;
     });

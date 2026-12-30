@@ -64,8 +64,10 @@ export const runShellTool: ToolHandler = {
     const silentTimeoutMs = Math.min(timeoutMs, 45_000);
 
     return new Promise<ToolExecutionResult>((resolve) => {
-      const shellBin = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
-      const child = spawn(shellBin, ["-c", command], {
+      const hasBash = fs.existsSync("/bin/bash");
+      const shellBin = hasBash ? "/bin/bash" : "/bin/sh";
+      const shellArgs = hasBash ? ["-o", "pipefail", "-c", command] : ["-c", command];
+      const child = spawn(shellBin, shellArgs, {
         cwd: ctx.workspaceDir,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"], // stdin closed -> prevents TTY deadlock

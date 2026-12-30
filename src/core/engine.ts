@@ -43,8 +43,10 @@ export interface RunTaskOptions {
   enableCriticReview?: boolean;
   forceSubAgents?: boolean;
   gatingPolicy?: Partial<GatingPolicy>;
-  /** Optional deterministic verifier command enabling transactional Pre-Critic rollback protection (V0.4.3) */
+  /** Optional deterministic verifier command enabling transactional Pre-Critic rollback & escalate-on-fail (V0.4.3+) */
   verifyCommand?: string;
+  /** Auto-escalate main lane to deepseek-reasoner on repeated shell failures or failed verification (default true, V0.5) */
+  enableAdaptiveReasoner?: boolean;
   maxMainTurns?: number;
   thinkingBudget?: ThinkingBudget;
   resumeSessionId?: string;
@@ -58,6 +60,7 @@ export interface RunTaskResult {
   finalOutput: string;
   criticReports: CriticReport[];
   criticRolledBack: boolean;
+  reasonerEscalated: boolean;
   gating: GatingDecisions;
   strayUntrackedFiles: string[];
   totalUsd: number;
@@ -158,7 +161,8 @@ export class PrismEngine {
     const mainTools = ToolRegistry.forLane("main");
     const staticSystem = [
       "You are Prism Main Lane, an autonomous software engineering agent.",
-      "Prefer code_outline before reading huge files. Follow minimal, verified edits and always run tests after modifying code.",
+      `Workspace directory: ${this.config.workspaceDir} (all relative paths and run_shell commands already run inside this directory; never cd to guessed paths).`,
+      "Prefer code_outline before reading huge files. Follow minimal, verified edits, always run tests after modifying code, and stop immediately once all tests pass without unnecessary rewrites.",
       mainAdapter.getPromptDialect("main"),
     ].join("\n\n");
 
@@ -173,14 +177,33 @@ export class PrismEngine {
     let finalOutput = "";
     let trippedBreaker: string | undefined;
     const maxTurns = opts.maxMainTurns ?? 20;
+    let turnBudget = maxTurns;
+    const allowAdaptiveReasoner = opts.enableAdaptiveReasoner !== false;
+    let activeThinkingBudget: ThinkingBudget = opts.thinkingBudget ?? "medium";
+    let reasonerEscalated = false;
+    let verifyRescueUsed = false;
+    let wrapUpEscapeUsed = false;
+    let consecutiveShellFailures = 0;
 
-    for (let turn = 1; turn <= maxTurns; turn++) {
+    for (let turn = 1; turn <= turnBudget; turn++) {
       const check = ledger.checkCircuitBreakers();
       if (check.tripped) {
         trippedBreaker = `${check.code}: ${check.detail}`;
         log(`[breaker] ${trippedBreaker}`);
         if (check.code === "DOOM_LOOP_ERROR") {
           doomLoopOccurred = true;
+          if (allowAdaptiveReasoner && !reasonerEscalated) {
+            activeThinkingBudget = "high";
+            reasonerEscalated = true;
+            log("[escalate:reasoner] Doom-loop detected — escalating main lane to deepseek-reasoner.");
+            tracer.addInstantSpan({
+              name: "escalate:deepseek-reasoner (doom_loop)",
+              type: "harness",
+              layer: "Orchestrator",
+              status: "warn",
+              summary: check.detail,
+            });
+          }
           const packet: HandoffPacket = {
             goalAndAcceptance: [opts.task],
             hardConstraints: opts.hardConstraints ?? [],
@@ -199,30 +222,34 @@ export class PrismEngine {
       const masked = mainCtx.applyHysteresisMasking(turn);
       if (masked > 0) log(`[context] Hysteresis masked ${masked} stale oversized tool observations.`);
 
-      if (turn === maxTurns - 1) {
+      if (turn === turnBudget - 1) {
         mainCtx.appendTailNotice("1 turn remaining before maxMainTurns. Run final verification now and provide a concise final summary.");
         tracer.addInstantSpan({
           name: "harness:notice (1 turn remaining)",
           type: "harness",
           layer: "Orchestrator",
           status: "warn",
-          summary: `turn=${turn}/${maxTurns}`,
+          summary: `turn=${turn}/${turnBudget}`,
         });
       }
 
       mainCtx.healDanglingToolCalls();
+      const usingReasoner = activeThinkingBudget === "high" && Boolean(this.config.providers.deepseek.reasonerModel);
+      const activeModel = usingReasoner
+        ? (this.config.providers.deepseek.reasonerModel as string)
+        : this.config.providers.deepseek.model;
       const turnSpanId = tracer.startSpan({
-        name: `Turn ${turn} · ${this.config.providers.deepseek.model}`,
+        name: `Turn ${turn} · ${activeModel}`,
         type: "generation",
         layer: "Worker",
         provider: "deepseek",
-        model: this.config.providers.deepseek.model,
+        model: activeModel,
       });
       const res = await mainAdapter.complete({
         lane: "main",
         messages: mainCtx.getMessages(),
         tools: mainTools.getDefinitions(),
-        thinkingBudget: opts.thinkingBudget ?? "medium",
+        thinkingBudget: activeThinkingBudget,
         signal: opts.signal,
       });
       tracer.endSpan(turnSpanId, {
@@ -242,6 +269,7 @@ export class PrismEngine {
       this.store.logUsage(sessionId, res.usage);
       this.store.logEvent(sessionId, "llm_turn", "main", "deepseek", {
         turn,
+        model: activeModel,
         toolCalls: res.toolCalls.map((t) => t.name),
         usage: res.usage,
       });
@@ -256,12 +284,133 @@ export class PrismEngine {
       this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
 
       if (res.toolCalls.length > 0) {
-        await this.executeToolBatch(res.toolCalls, mainTools, toolCtx, mainCtx, ledger, log, tracer, turnSpanId);
+        const batchStats = await this.executeToolBatch(
+          res.toolCalls,
+          mainTools,
+          toolCtx,
+          mainCtx,
+          ledger,
+          log,
+          tracer,
+          turnSpanId
+        );
         this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
+        if (batchStats.shellFailed) {
+          consecutiveShellFailures += 1;
+          if (allowAdaptiveReasoner && !reasonerEscalated && consecutiveShellFailures >= 2) {
+            activeThinkingBudget = "high";
+            reasonerEscalated = true;
+            log(`[escalate:reasoner] ${consecutiveShellFailures} consecutive shell failures — escalating main lane to deepseek-reasoner.`);
+            tracer.addInstantSpan({
+              name: "escalate:deepseek-reasoner (shell_fail_streak)",
+              type: "harness",
+              layer: "Orchestrator",
+              status: "warn",
+              summary: `consecutiveShellFailures=${consecutiveShellFailures}`,
+            });
+          }
+        } else if (batchStats.shellRan) {
+          consecutiveShellFailures = 0;
+        }
+
+        // V0.5 P0 #2: If we hit turnBudget without producing finalOutput, trigger Wrap-Up Critic / Reasoner escape!
+        if (turn === turnBudget && !wrapUpEscapeUsed) {
+          const diffStats = inspectGitDiffStats(this.config.workspaceDir, toolCtx.rollbackSnapshots);
+          if (opts.enableCriticReview && diffStats.changedFiles > 0 && criticRound === 0) {
+            wrapUpEscapeUsed = true;
+            if (!preCriticCheckpoint) {
+              preCriticCheckpoint = captureWorkspaceCheckpoint(
+                this.config.workspaceDir,
+                opts.verifyCommand,
+                toolCtx.rollbackSnapshots
+              );
+            }
+            const wrapOutcome = await this.runCriticGate({
+              sessionId,
+              opts,
+              policy,
+              gating,
+              criticRound,
+              doomLoopOccurred,
+              finalOutput: "(wrap-up diff review at turn budget)",
+              toolCtx,
+              mainCtx,
+              criticReports,
+              ledger,
+              log,
+              tracer,
+              isWrapUp: true,
+            });
+            if (wrapOutcome === "rework") {
+              criticRound += 1;
+              turnBudget += 2;
+              if (allowAdaptiveReasoner) {
+                activeThinkingBudget = "high";
+                reasonerEscalated = true;
+              }
+              log(`[critic:rework_escape] Wrap-up Critic found Blocker/Bug; granted +2 rework turns (budget=${turnBudget}) on ${activeThinkingBudget === "high" ? "deepseek-reasoner" : "deepseek-chat"}.`);
+              tracer.addInstantSpan({
+                name: "harness:wrapup_rework_escape (+2 turns)",
+                type: "harness",
+                layer: "Orchestrator",
+                status: "warn",
+                summary: `turnBudget=${turnBudget}, reasoner=${reasonerEscalated}`,
+              });
+              continue;
+            }
+            if (wrapOutcome === "approved") criticRound += 1;
+          } else if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
+            const vRes = this.runDeterministicVerify(opts.verifyCommand);
+            if (!vRes.passed) {
+              verifyRescueUsed = true;
+              wrapUpEscapeUsed = true;
+              activeThinkingBudget = "high";
+              reasonerEscalated = true;
+              turnBudget += 3;
+              mainCtx.appendTailNotice(
+                `Deterministic verification (\`${opts.verifyCommand}\`) STILL FAILS at turn limit:\n${vRes.output}\nYou have 3 final rescue turns on deepseek-reasoner. Fix the root cause and re-run verification.`
+              );
+              log(`[escalate:reasoner] Verification still failing at turn limit; granted +3 rescue turns on deepseek-reasoner.`);
+              tracer.addInstantSpan({
+                name: "escalate:deepseek-reasoner (verify_fail_at_limit)",
+                type: "harness",
+                layer: "Orchestrator",
+                status: "warn",
+                summary: `turnBudget=${turnBudget}`,
+              });
+              continue;
+            }
+          }
+        }
         continue;
       }
 
       finalOutput = res.content;
+
+      // V0.5 P0 #3: Deterministic Pre-Exit Verification Gate — if verifyCommand fails, escalate to deepseek-reasoner once
+      if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
+        const vRes = this.runDeterministicVerify(opts.verifyCommand);
+        if (!vRes.passed) {
+          verifyRescueUsed = true;
+          activeThinkingBudget = "high";
+          reasonerEscalated = true;
+          if (turnBudget - turn < 3) turnBudget = turn + 3;
+          finalOutput = "";
+          mainCtx.appendTailNotice(
+            `Deterministic verification (\`${opts.verifyCommand}\`) FAILED:\n${vRes.output}\nAnalyze the root cause carefully and fix the code before finishing.`
+          );
+          log(`[escalate:reasoner] Pre-exit verification failed — escalating to deepseek-reasoner (budget=${turnBudget}).`);
+          tracer.addInstantSpan({
+            name: "escalate:deepseek-reasoner (pre_exit_verify_fail)",
+            type: "harness",
+            layer: "Orchestrator",
+            status: "warn",
+            summary: vRes.output.slice(0, 140).replace(/\n/g, " "),
+          });
+          continue;
+        }
+      }
+
       // V0.4.3: Capture Pre-Critic transactional checkpoint before first Critic rework
       if (opts.enableCriticReview && criticRound === 0 && !preCriticCheckpoint) {
         preCriticCheckpoint = captureWorkspaceCheckpoint(
@@ -289,6 +438,7 @@ export class PrismEngine {
       });
       if (criticOutcome === "rework") {
         criticRound += 1;
+        if (turnBudget - turn < 2) turnBudget = turn + 2;
         continue;
       }
       if (criticOutcome === "approved") criticRound += 1;
@@ -363,6 +513,7 @@ export class PrismEngine {
       finalOutput,
       criticReports,
       criticRolledBack,
+      reasonerEscalated,
       gating,
       strayUntrackedFiles,
       totalUsd: ledger.totalUsd,
@@ -430,6 +581,22 @@ export class PrismEngine {
     mainCtx.append({ role: "user", content: initialUserMsg });
   }
 
+  private runDeterministicVerify(verifyCommand: string): { passed: boolean; output: string } {
+    try {
+      const out = execSync(verifyCommand, {
+        cwd: this.config.workspaceDir,
+        encoding: "utf8",
+        timeout: 30_000,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      return { passed: true, output: out.slice(-1000) };
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      const combined = `${e.stdout ?? ""}\n${e.stderr ?? ""}`.trim();
+      return { passed: false, output: (combined || e.message || "verification failed").slice(-1500) };
+    }
+  }
+
   private async executeToolBatch(
     toolCalls: ToolCall[],
     registry: ToolRegistry,
@@ -439,7 +606,9 @@ export class PrismEngine {
     log: (line: string) => void,
     tracer: TraceCollector,
     parentSpanId: string
-  ): Promise<void> {
+  ): Promise<{ shellRan: boolean; shellFailed: boolean }> {
+    let shellRan = false;
+    let shellFailed = false;
     for (const tc of toolCalls) {
       const toolSpanId = tracer.startSpan({
         parentId: parentSpanId,
@@ -467,6 +636,10 @@ export class PrismEngine {
         tc.name === "run_shell" &&
         result.content.startsWith("exit_code=0") &&
         /(FAIL|Traceback|AssertionError)/i.test(result.content);
+      if (tc.name === "run_shell") {
+        shellRan = true;
+        if (result.isError || maskedShellFailure) shellFailed = true;
+      }
       ledger.recordToolOutcome({
         isError: result.isError,
         errorText: result.isError ? result.content : undefined,
@@ -479,6 +652,7 @@ export class PrismEngine {
       });
       ctx.append({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: result.content });
     }
+    return { shellRan, shellFailed };
   }
 
   private async runCriticGate(params: {
