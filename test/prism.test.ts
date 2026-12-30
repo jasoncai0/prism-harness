@@ -382,8 +382,8 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     ).toBe("runtime_failure");
     expect(extractCodeBlock("```rust\n#[test]\nfn a() {}\n```")).toBe("#[test]\nfn a() {}");
 
-    // Dual-Entry Routing classifier
-    expect(shouldUseReasonerEntry("Solve rust doubly-linked-list with unsafe pointers").useReasoner).toBe(true);
+    // Dual-Entry Routing classifier (generic structural signal only, no task-specific heuristics)
     expect(shouldUseReasonerEntry("Update README typo").useReasoner).toBe(false);
+    expect(shouldUseReasonerEntry("Solve rust doubly-linked-list").useReasoner).toBe(false);
   });
 });

@@ -400,7 +400,9 @@ export class PrismEngine {
               continue;
             }
             if (wrapOutcome === "approved") criticRound += 1;
-          } else if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
+          }
+          // Deterministic verification ALWAYS takes precedence over subjective Critic approval
+          if (allowAdaptiveReasoner && opts.verifyCommand && !verifyRescueUsed) {
             const vRes = this.runDeterministicVerify(opts.verifyCommand, Boolean(opts.requireNonZeroTests));
             if (!vRes.passed) {
               verifyRescueUsed = true;

@@ -67,10 +67,11 @@ function readPublicApiSurface(workspaceDir: string, lang: "rust" | "python" | "g
   if (lang === "rust") {
     const libPath = path.join(workspaceDir, "src", "lib.rs");
     if (!fs.existsSync(libPath)) return "";
-    const lines = fs.readFileSync(libPath, "utf8").split("\n");
-    // Extract ONLY pub declarations & trait/impl signatures (hide implementation body to preserve adversarial independence)
-    const sigLines = lines.filter((l) => /^\s*(pub\s+|#\[macro_export\]|macro_rules!|impl\b|use\s+)/.test(l));
-    return sigLines.slice(0, 60).join("\n");
+    const content = fs.readFileSync(libPath, "utf8");
+    // Strip any inline #[cfg(test)] block so the adversarial QA model writes independent tests,
+    // while keeping full pub structs/enums/modules/signatures intact so tests compile cleanly.
+    const withoutTests = content.split(/#\[cfg\(test\)\]/)[0] ?? content;
+    return withoutTests.slice(0, 6000);
   }
   return "";
 }

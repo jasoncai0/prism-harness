@@ -175,26 +175,15 @@ export function inspectGitDiffStats(
 }
 
 /**
- * Dual-Entry Complexity Classifier (V0.6 P1):
- * Identifies tasks that benefit from starting directly on `deepseek-reasoner` (Turn 1)
- * instead of burning 8-12 trial-and-error turns on `deepseek-chat`.
+ * Generic Dual-Entry Complexity Classifier (V0.6.1 — zero task-specific heuristics):
+ * Only triggers Turn-1 `deepseek-reasoner` on universal structural complexity signals
+ * (large multi-file repo with explicit architectural refactor intent).
  */
 export function shouldUseReasonerEntry(task: string, workspaceDir?: string): { useReasoner: boolean; reason: string } {
-  const hardAlgoCue =
-    /\b(doubly[- ]linked|macro_rules|phantomdata|lifetime|unsafe|alphametics|forth|react|bowling|xorcism|fizzy|poker|scale[- ]generator|robot[- ]simulator|backtrack|constraint\s+satisfaction|eulerian)\b/i.test(
-      task
-    );
-  if (hardAlgoCue) {
-    return { useReasoner: true, reason: "hard_algo_or_rust_lifetime_cue" };
-  }
-  if (workspaceDir && fs.existsSync(path.join(workspaceDir, "Cargo.toml"))) {
-    const libPath = path.join(workspaceDir, "src", "lib.rs");
-    if (fs.existsSync(libPath)) {
-      const libTxt = fs.readFileSync(libPath, "utf8");
-      if (/\bPhantomData\b|<'[a-z]+>|macro_rules!|\bunsafe\b/.test(libTxt)) {
-        return { useReasoner: true, reason: "rust_stub_lifetime_or_macro_signature" };
-      }
-    }
+  const fileCount = workspaceDir ? countWorkspaceSourceFiles(workspaceDir) : 0;
+  const multiModuleRefactor = /\b(architect|refactor\s+across|migrate|redesign|concurrency|deadlock)\b/i.test(task);
+  if (fileCount >= 20 && multiModuleRefactor) {
+    return { useReasoner: true, reason: `large_repo_architectural_task(files=${fileCount})` };
   }
   return { useReasoner: false, reason: "standard_fast_chat_entry" };
 }
