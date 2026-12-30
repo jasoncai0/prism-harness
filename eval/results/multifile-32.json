@@ -1,0 +1,74 @@
+[
+  {
+    "group": "DSH_OFFICIAL",
+    "id": "mf-01-tenant-cache-invalidation",
+    "passed": true,
+    "usd": 0,
+    "elapsedSec": 17.076,
+    "deepseekKvHitRate": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  },
+  {
+    "group": "G2_SINGLE_DEEPSEEK",
+    "id": "mf-01-tenant-cache-invalidation",
+    "passed": true,
+    "usd": 0.0072638,
+    "elapsedSec": 13.967,
+    "deepseekKvHitRate": 0.8980047200171637,
+    "exploreTriggered": false,
+    "criticTriggered": false,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  },
+  {
+    "group": "G3_FULL_KIMI_GLM",
+    "id": "mf-01-tenant-cache-invalidation",
+    "passed": true,
+    "usd": 0.012881560000000002,
+    "elapsedSec": 22.537,
+    "deepseekKvHitRate": 0.9028127300429699,
+    "exploreTriggered": true,
+    "criticTriggered": true,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  },
+  {
+    "group": "DSH_OFFICIAL",
+    "id": "mf-02-atomic-inventory-and-billing",
+    "passed": true,
+    "usd": 0,
+    "elapsedSec": 14.168,
+    "deepseekKvHitRate": 0,
+    "exploreTriggered": false,
+    "criticTriggered": false,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  },
+  {
+    "group": "G2_SINGLE_DEEPSEEK",
+    "id": "mf-02-atomic-inventory-and-billing",
+    "passed": true,
+    "usd": 0.013931520000000001,
+    "elapsedSec": 24.116,
+    "deepseekKvHitRate": 0.9371251553410298,
+    "exploreTriggered": false,
+    "criticTriggered": false,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  },
+  {
+    "group": "G3_FULL_KIMI_GLM",
+    "id": "mf-02-atomic-inventory-and-billing",
+    "passed": true,
+    "usd": 0.01071062,
+    "elapsedSec": 17.728,
+    "deepseekKvHitRate": 0.8913109294580684,
+    "exploreTriggered": true,
+    "criticTriggered": true,
+    "criticRolledBack": false,
+    "reasonerEscalated": false
+  }
+]

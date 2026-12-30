@@ -104,7 +104,7 @@ export class PrismEngine {
       maxUsdPerTask: this.config.maxUsdPerTask,
       maxWallClockSec: this.config.maxWallClockSec,
       maxIdenticalErrorStreak: 3,
-      maxReadOnlyStreak: 8,
+      maxReadOnlyStreak: 24,
     });
 
     const mainAdapter = this.adapters.deepseek;

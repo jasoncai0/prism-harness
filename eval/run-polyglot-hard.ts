@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 import { loadConfig } from "../src/config.js";
+import { runBestOfN } from "../src/core/best-of-n.js";
 import { PrismEngine } from "../src/core/engine.js";
 import { buildDshTraceDocument } from "../src/core/trace.js";
 
 type HardLang = "rust" | "cpp";
-type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS";
+type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS" | "G3_BON2";
 
 interface HardExercise {
   id: string;
@@ -332,6 +333,87 @@ async function runPrismTrial(
   }
 }
 
+async function runBestOf2Trial(
+  ex: HardExercise,
+  envPath: string,
+  hiddenTests: boolean
+): Promise<HardTrial> {
+  const workDir = materializeExercise(ex, hiddenTests);
+  const startedAt = Date.now();
+  const config = loadConfig(workDir, envPath);
+  config.maxUsdPerTask = 1.2;
+  config.maxWallClockSec = 240;
+
+  const verifyCmd = hiddenTests ? `cargo test --offline` : ex.verifyCmd;
+  const prompt = [
+    `Solve the ${ex.lang} programming exercise "${ex.slug}" according to the official specification below.`,
+    `Edit ONLY the solution file(s): ${ex.solutionFiles.join(", ")}.`,
+    hiddenTests
+      ? `The official acceptance test suite is HELD OUT (hidden) and will be run after you finish. Verify compilation and write/run thorough self-tests inside \`#[cfg(test)] mod self_tests\` with \`cargo test --offline\` before finishing.`
+      : `Verify your solution by running: \`${ex.verifyCmd}\``,
+    "",
+    "--- SPECIFICATION ---",
+    ex.instructions,
+  ].join("\n");
+
+  try {
+    const bon = await runBestOfN(
+      config,
+      {
+        task: prompt,
+        taskId: ex.id,
+        hardConstraints: [
+          `Do NOT modify test files (${ex.testFiles.join(", ")})`,
+          hiddenTests ? `Solution must compile cleanly and satisfy all specification edge cases` : `All official tests in \`${ex.verifyCmd}\` must pass`,
+        ],
+        verifyCommand: verifyCmd,
+        enableAdaptiveReasoner: true,
+        enableAdversarialTests: false,
+        requireNonZeroTests: hiddenTests,
+        enableDualEntry: false,
+        enableExploreSubAgent: true,
+        enableCriticReview: true,
+        maxMainTurns: 20,
+      },
+      verifyCmd,
+      2
+    );
+
+    const passed = gradeExercise(workDir, ex);
+    return {
+      group: "G3_BON2",
+      id: ex.id,
+      lang: ex.lang,
+      passed,
+      usd: bon.totalUsd,
+      elapsedSec: (Date.now() - startedAt) / 1000,
+      deepseekKvHitRate: 0,
+      criticTriggered: true,
+      criticRolledBack: false,
+      reasonerEscalated: true,
+      criticRounds: 2,
+      trippedBreaker: bon.selectionReason,
+    };
+  } catch (err) {
+    return {
+      group: "G3_BON2",
+      id: ex.id,
+      lang: ex.lang,
+      passed: false,
+      usd: 0,
+      elapsedSec: (Date.now() - startedAt) / 1000,
+      deepseekKvHitRate: 0,
+      criticTriggered: false,
+      criticRolledBack: false,
+      reasonerEscalated: false,
+      criticRounds: 0,
+      trippedBreaker: `ERROR: ${(err as Error).message.slice(0, 120)}`,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
 async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let nextIdx = 0;
@@ -351,7 +433,7 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
   const baseName = `polyglot-${lang}-${totalTasks}${suffix}`;
   fs.writeFileSync(path.join(outDir, `${baseName}.json`), JSON.stringify(results, null, 2), "utf8");
 
-  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"];
+  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS", "G3_BON2"];
   const summaryRows = groups
     .filter((g) => results.some((r) => r.group === g))
     .map((g) => {
@@ -383,8 +465,8 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
     "",
     "## Per-Task Breakdown",
     "",
-    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism + glm-4-plus + R1 Escalate) |",
-    "| :--- | :---: | :---: | :---: |",
+    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism Single-Lane) | G3_BON2 (V0.7 Cross-Test BoN-2) |",
+    "| :--- | :---: | :---: | :---: | :---: |",
   ];
 
   const taskIds = [...new Set(results.map((r) => r.id))].sort();
@@ -392,6 +474,7 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
     const dsh = results.find((r) => r.id === id && r.group === "DSH_OFFICIAL");
     const g2 = results.find((r) => r.id === id && r.group === "G2_SINGLE_DEEPSEEK");
     const g3 = results.find((r) => r.id === id && r.group === "G3_CROSS_GLM4PLUS");
+    const bon = results.find((r) => r.id === id && r.group === "G3_BON2");
     const fmtDsh = (r?: HardTrial) => (r ? `${r.passed ? "PASS" : "FAIL"} / ${r.elapsedSec.toFixed(1)}s` : "-");
     const fmtG2 = (r?: HardTrial) =>
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}%` : "-";
@@ -399,7 +482,9 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
       r
         ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${(r.deepseekKvHitRate * 100).toFixed(0)}% / C=${r.criticTriggered ? "ON" : "OFF"}${r.criticRolledBack ? "(RB)" : ""}${r.reasonerEscalated ? "(R1)" : ""}`
         : "-";
-    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} |`);
+    const fmtBon = (r?: HardTrial) =>
+      r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${r.elapsedSec.toFixed(1)}s` : "-";
+    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} | ${fmtBon(bon)} |`);
   }
 
   fs.writeFileSync(path.join(outDir, `${baseName}.md`), md.join("\n") + "\n", "utf8");
@@ -467,6 +552,32 @@ async function main(): Promise<void> {
       const rec = await runPrismTrial(group, ex, envPath, traceSubDir, hiddenTests);
       console.log(
         `[${group}] ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}${rec.reasonerEscalated ? "(R1)" : ""}`
+      );
+      recordTrial(rec);
+      return rec;
+    });
+  }
+
+  if (groupsToRun.includes("G3_BON2")) {
+    const pending = exercises.filter((ex) => !hasDone("G3_BON2", ex.id));
+    console.log(`\n--- Running G3_BON2 (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
+    await runPool(pending, Math.min(2, concurrency), async (ex) => {
+      const rec = await runBestOf2Trial(ex, envPath, hiddenTests);
+      console.log(
+        `[G3_BON2]            ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | ${rec.trippedBreaker ?? ""}`
+      );
+      recordTrial(rec);
+      return rec;
+    });
+  }
+
+  if (groupsToRun.includes("G3_BON2")) {
+    const pending = exercises.filter((ex) => !hasDone("G3_BON2", ex.id));
+    console.log(`\n--- Running G3_BON2 (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
+    await runPool(pending, Math.min(2, concurrency), async (ex) => {
+      const rec = await runBestOf2Trial(ex, envPath, hiddenTests);
+      console.log(
+        `[G3_BON2]            ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | ${rec.trippedBreaker ?? ""}`
       );
       recordTrial(rec);
       return rec;
