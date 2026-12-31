@@ -32,7 +32,13 @@ function auditTraceIntegrity(doc: TraceDocument, hiddenTests: boolean): { clean:
 }
 
 type HardLang = "rust" | "cpp";
-type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS" | "G3_BON2" | "G3_ADAPTIVE_BON2";
+type GroupId =
+  | "DSH_OFFICIAL"
+  | "G2_SINGLE_DEEPSEEK"
+  | "G2_SINGLE_REASONER"
+  | "G3_CROSS_GLM4PLUS"
+  | "G3_BON2"
+  | "G3_ADAPTIVE_BON2";
 
 interface HardExercise {
   id: string;
@@ -282,7 +288,7 @@ async function runDshTrial(ex: HardExercise, traceDir: string, hiddenTests: bool
 }
 
 async function runPrismTrial(
-  group: "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS",
+  group: "G2_SINGLE_DEEPSEEK" | "G2_SINGLE_REASONER" | "G3_CROSS_GLM4PLUS",
   ex: HardExercise,
   envPath: string,
   traceDir: string,
@@ -318,13 +324,13 @@ async function runPrismTrial(
       verifyCommand: hiddenTests ? `cargo test --offline` : ex.verifyCmd,
       enableAdaptiveReasoner: group === "G3_CROSS_GLM4PLUS",
       enableAdversarialTests: false,
-      requireNonZeroTests: hiddenTests && group === "G3_CROSS_GLM4PLUS",
+      requireNonZeroTests: hiddenTests && group !== "G2_SINGLE_DEEPSEEK",
       enableDualEntry: false,
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
       blockedShellPatterns: hiddenTests ? [/polyglot-benchmark/i, /\b(curl|wget)\s+.*https?:\/\//i] : undefined,
       maxMainTurns: 30,
-      thinkingBudget: "medium",
+      thinkingBudget: group === "G2_SINGLE_REASONER" ? "high" : "medium",
     });
 
     const rawPassed = gradeExercise(workDir, ex);
@@ -467,7 +473,14 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
   const baseName = `polyglot-${lang}-${totalTasks}${suffix}`;
   fs.writeFileSync(path.join(outDir, `${baseName}.json`), JSON.stringify(results, null, 2), "utf8");
 
-  const groups: GroupId[] = ["DSH_OFFICIAL", "G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS", "G3_BON2", "G3_ADAPTIVE_BON2"];
+  const groups: GroupId[] = [
+    "DSH_OFFICIAL",
+    "G2_SINGLE_DEEPSEEK",
+    "G2_SINGLE_REASONER",
+    "G3_CROSS_GLM4PLUS",
+    "G3_BON2",
+    "G3_ADAPTIVE_BON2",
+  ];
   const summaryRows = groups
     .filter((g) => results.some((r) => r.group === g))
     .map((g) => {
@@ -499,14 +512,15 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
     "",
     "## Per-Task Breakdown",
     "",
-    "| Task | DSH (Official) | G2 (Prism Single) | G3 (Prism Single-Lane) | G3_BON2 (V0.7 BoN-2) | G3_ADAPTIVE_BON2 (V0.7.1) |",
-    "| :--- | :---: | :---: | :---: | :---: | :---: |",
+    "| Task | DSH (Official) | G2_CHAT (Single) | G2_R1 (Single Reasoner) | G3 (Cross-Model) | G3_BON2 (V0.7 BoN-2) | G3_ADAPTIVE_BON2 (V0.7.1) |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
   ];
 
   const taskIds = [...new Set(results.map((r) => r.id))].sort();
   for (const id of taskIds) {
     const dsh = results.find((r) => r.id === id && r.group === "DSH_OFFICIAL");
     const g2 = results.find((r) => r.id === id && r.group === "G2_SINGLE_DEEPSEEK");
+    const g2r = results.find((r) => r.id === id && r.group === "G2_SINGLE_REASONER");
     const g3 = results.find((r) => r.id === id && r.group === "G3_CROSS_GLM4PLUS");
     const bon = results.find((r) => r.id === id && r.group === "G3_BON2");
     const abon = results.find((r) => r.id === id && r.group === "G3_ADAPTIVE_BON2");
@@ -521,7 +535,7 @@ function writeReport(results: HardTrial[], outDir: string, lang: HardLang, total
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${r.elapsedSec.toFixed(1)}s` : "-";
     const fmtAbon = (r?: HardTrial) =>
       r ? `${r.passed ? "PASS" : "FAIL"} / $${r.usd.toFixed(4)} / ${r.elapsedSec.toFixed(1)}s (${r.reasonerEscalated ? "2x" : "1x"})` : "-";
-    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG3(g3)} | ${fmtBon(bon)} | ${fmtAbon(abon)} |`);
+    md.push(`| \`${id}\` | ${fmtDsh(dsh)} | ${fmtG2(g2)} | ${fmtG2(g2r)} | ${fmtG3(g3)} | ${fmtBon(bon)} | ${fmtAbon(abon)} |`);
   }
 
   fs.writeFileSync(path.join(outDir, `${baseName}.md`), md.join("\n") + "\n", "utf8");
@@ -584,7 +598,7 @@ async function main(): Promise<void> {
     });
   }
 
-  for (const group of ["G2_SINGLE_DEEPSEEK", "G3_CROSS_GLM4PLUS"] as const) {
+  for (const group of ["G2_SINGLE_DEEPSEEK", "G2_SINGLE_REASONER", "G3_CROSS_GLM4PLUS"] as const) {
     if (!groupsToRun.includes(group)) continue;
     const pending = exercises.filter((ex) => !hasDone(group, ex.id));
     console.log(`\n--- Running ${group} (${pending.length}/${totalTasks} pending, conc=${concurrency}) ---`);
