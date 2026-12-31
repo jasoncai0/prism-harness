@@ -483,7 +483,11 @@ export class PrismEngine {
                 activeThinkingBudget = "high";
                 reasonerEscalated = true;
               }
-              log(`[critic:rework_escape] Wrap-up Critic found ${lastActionable} Blocker/Bug(s); granted +${bonusTurns} rework turns (budget=${turnBudget}) on ${activeThinkingBudget === "high" ? "deepseek-reasoner" : "deepseek-chat"}.`);
+              const reworkModel =
+                activeThinkingBudget === "high"
+                  ? (this.config.providers.deepseek.reasonerModel ?? this.config.providers.deepseek.model)
+                  : this.config.providers.deepseek.model;
+              log(`[critic:rework_escape] Wrap-up Critic found ${lastActionable} Blocker/Bug(s); granted +${bonusTurns} rework turns (budget=${turnBudget}) on ${reworkModel}.`);
               tracer.addInstantSpan({
                 name: `harness:wrapup_rework_escape (+${bonusTurns} turns)`,
                 type: "harness",
@@ -1080,7 +1084,7 @@ export class PrismEngine {
       tools: [],
       thinkingBudget: "low",
       temperature: 0.1,
-      maxTokens: 16384,
+      maxTokens: this.config.criticMaxTokens,
       signal,
     });
     ledger.recordUsage(res.usage);
@@ -1095,9 +1099,10 @@ export class PrismEngine {
       };
     }
 
-    // V0.8.4: If a reasoning Critic (e.g., glm-5 / glm-5.3-flash) truncated mid-reasoning or returned malformed JSON,
-    // retry once on a fast non-reasoning free-tier fallback model (glm-4-flash) instead of silently approving.
-    if (adapter.id === "glm" && adapter.model !== "glm-4-flash") {
+    // If the configured Critic truncated mid-reasoning or returned malformed JSON,
+    // retry once on the provider's configured fallbackModel (from config.ts) instead of silently approving.
+    const fallbackModel = this.config.providers[adapter.id].fallbackModel;
+    if (fallbackModel && adapter.model !== fallbackModel) {
       try {
         const retryRes = await adapter.complete({
           lane: "critic",
@@ -1106,7 +1111,7 @@ export class PrismEngine {
           thinkingBudget: "low",
           temperature: 0.1,
           maxTokens: 4096,
-          modelOverride: "glm-4-flash",
+          modelOverride: fallbackModel,
           signal,
         });
         ledger.recordUsage(retryRes.usage);
@@ -1116,7 +1121,7 @@ export class PrismEngine {
           return {
             verdict: retryParsed.args.verdict === "request_changes" ? "request_changes" : "approve",
             findings: retryParsed.args.findings as CriticReport["findings"],
-            rawSummary: `[FALLBACK:glm-4-flash after finish=${res.finishReason}] ${retryRes.content}`,
+            rawSummary: `[FALLBACK:${fallbackModel} after finish=${res.finishReason}] ${retryRes.content}`,
           };
         }
       } catch {
