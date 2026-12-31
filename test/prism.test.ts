@@ -265,6 +265,15 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     const pipedFail = await runShellTool.execute({ command: "false | cat" }, ctx);
     expect(pipedFail.isError).toBe(true);
     expect(pipedFail.exitCode).not.toBe(0);
+
+    // V0.8.2: workspace boundary guard blocks forbidden host benchmark paths
+    const boundaryCtx: ToolExecutionContext = {
+      ...ctx,
+      blockedCommandPatterns: [/polyglot-benchmark/i],
+    };
+    const boundaryBlocked = await runShellTool.execute({ command: "ls /tmp/polyglot-benchmark" }, boundaryCtx);
+    expect(boundaryBlocked.isError).toBe(true);
+    expect(boundaryBlocked.content).toContain("BLOCKED_WORKSPACE_BOUNDARY");
   });
 
   it("counts BOTH tracked diffs and newly created untracked files for Critic gating (V0.2 P0 #1)", () => {

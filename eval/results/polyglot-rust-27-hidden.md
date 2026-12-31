@@ -1,6 +1,6 @@
 # Aider Polyglot Hard Split (RUST · 27 Tasks: DSH vs Prism G2 vs Prism G3)
 
-Generated: 2026-12-31T02:18:38.618Z
+Generated: 2026-12-31T06:03:22.179Z
 Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline split; pristine tests restored prior to grading)
 
 ## Summary
@@ -9,7 +9,7 @@ Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline sp
 | :--- | :---: | ---: | ---: | ---: | ---: |
 | DSH_OFFICIAL | 19/27 (70.4%) | N/A | 32.5s | N/A | 0 (rb=0, esc=0) |
 | G2_SINGLE_DEEPSEEK | 14/27 (51.9%) | $0.0151 | 23.4s | 90.3% | 0 (rb=0, esc=0) |
-| G3_CROSS_GLM4PLUS | 18/27 (66.7%) | $0.0255 | 55.7s | 87.5% | 27 (rb=0, esc=16) |
+| G3_CROSS_GLM4PLUS | 18/27 (66.7%) | $0.0236 | 53.8s | 87.9% | 27 (rb=0, esc=18) |
 | G3_BON2 | 19/27 (70.4%) | $0.0607 | 91.7s | 0.0% | 27 (rb=0, esc=27) |
 | G3_ADAPTIVE_BON2 | 17/27 (63.0%) | $0.0551 | 98.8s | 0.0% | 27 (rb=0, esc=18) |
 
@@ -17,30 +17,30 @@ Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline sp
 
 | Task | DSH (Official) | G2 (Prism Single) | G3 (Prism Single-Lane) | G3_BON2 (V0.7 BoN-2) | G3_ADAPTIVE_BON2 (V0.7.1) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `rust/accumulate` | PASS / 15.4s | PASS / $0.0041 / 83% | FAIL / $0.0031 / 85% / C=ON | PASS / $0.0110 / 22.5s | FAIL / $0.0062 / 17.3s (1x) |
-| `rust/acronym` | FAIL / 9.3s | FAIL / $0.0049 / 86% | PASS / $0.0036 / 89% / C=ON | PASS / $0.0113 / 18.0s | PASS / $0.0026 / 9.0s (1x) |
-| `rust/alphametics` | FAIL / 23.4s | FAIL / $0.0293 / 97% | FAIL / $0.0256 / 92% / C=ON(R1) | FAIL / $0.1236 / 230.3s | FAIL / $0.0966 / 162.2s (2x) |
-| `rust/book-store` | FAIL / 12.6s | PASS / $0.0045 / 86% | PASS / $0.0073 / 91% / C=ON | PASS / $0.0722 / 343.1s | PASS / $0.0383 / 124.7s (2x) |
-| `rust/bowling` | PASS / 25.3s | PASS / $0.0373 / 96% | PASS / $0.0627 / 84% / C=ON(R1) | PASS / $0.0638 / 179.9s | PASS / $0.0628 / 98.2s (2x) |
-| `rust/decimal` | PASS / 42.5s | FAIL / $0.0196 / 94% | PASS / $0.0237 / 92% / C=ON | FAIL / $0.0808 / 103.0s | PASS / $0.0692 / 124.1s (2x) |
-| `rust/dot-dsl` | PASS / 25.1s | FAIL / $0.0077 / 90% | FAIL / $0.0078 / 91% / C=ON | FAIL / $0.0268 / 35.6s | FAIL / $0.0424 / 123.5s (2x) |
-| `rust/doubly-linked-list` | PASS / 69.0s | PASS / $0.0253 / 95% | FAIL / $0.0969 / 88% / C=ON(R1) | PASS / $0.1570 / 195.0s | PASS / $0.1947 / 282.2s (2x) |
-| `rust/fizzy` | FAIL / 36.3s | FAIL / $0.0122 / 92% | PASS / $0.0418 / 81% / C=ON(R1) | FAIL / $0.0715 / 79.0s | FAIL / $0.0415 / 77.2s (2x) |
-| `rust/forth` | PASS / 46.9s | FAIL / $0.0187 / 95% | PASS / $0.0434 / 88% / C=ON(R1) | PASS / $0.1190 / 139.3s | PASS / $0.1107 / 230.0s (2x) |
-| `rust/grade-school` | FAIL / 11.1s | FAIL / $0.0068 / 87% | FAIL / $0.0100 / 77% / C=ON(R1) | FAIL / $0.0294 / 49.0s | FAIL / $0.0038 / 8.7s (1x) |
-| `rust/luhn-from` | PASS / 23.3s | PASS / $0.0069 / 89% | PASS / $0.0076 / 82% / C=ON(R1) | PASS / $0.0439 / 50.6s | PASS / $0.0466 / 78.9s (2x) |
-| `rust/macros` | FAIL / 13.6s | FAIL / $0.0050 / 86% | FAIL / $0.0068 / 90% / C=ON | FAIL / $0.0148 / 22.2s | FAIL / $0.0062 / 15.4s (1x) |
-| `rust/nucleotide-codons` | PASS / 87.8s | FAIL / $0.0339 / 96% | PASS / $0.0093 / 92% / C=ON | PASS / $0.0705 / 88.9s | PASS / $0.1001 / 174.9s (2x) |
-| `rust/ocr-numbers` | PASS / 26.0s | PASS / $0.0193 / 94% | PASS / $0.0240 / 88% / C=ON(R1) | PASS / $0.0738 / 95.4s | PASS / $0.0522 / 100.2s (2x) |
-| `rust/parallel-letter-frequency` | PASS / 14.8s | PASS / $0.0149 / 93% | PASS / $0.0195 / 82% / C=ON(R1) | PASS / $0.0202 / 29.2s | PASS / $0.0337 / 66.0s (2x) |
-| `rust/pig-latin` | PASS / 29.1s | PASS / $0.0035 / 79% | PASS / $0.0169 / 85% / C=ON(R1) | PASS / $0.0154 / 27.1s | FAIL / $0.0138 / 23.0s (1x) |
-| `rust/poker` | FAIL / 19.1s | FAIL / $0.0123 / 93% | FAIL / $0.0179 / 94% / C=ON | PASS / $0.0363 / 41.1s | PASS / $0.0385 / 66.6s (2x) |
-| `rust/react` | FAIL / 45.3s | FAIL / $0.0296 / 96% | FAIL / $0.0268 / 95% / C=ON | FAIL / $0.1156 / 86.4s | FAIL / $0.0569 / 101.0s (2x) |
-| `rust/robot-name` | PASS / 29.5s | PASS / $0.0089 / 91% | PASS / $0.0344 / 87% / C=ON(R1) | PASS / $0.0190 / 33.2s | FAIL / $0.0057 / 12.9s (1x) |
-| `rust/say` | PASS / 9.9s | PASS / $0.0030 / 77% | PASS / $0.0043 / 87% / C=ON | PASS / $0.0130 / 16.7s | PASS / $0.0054 / 10.2s (1x) |
-| `rust/scale-generator` | PASS / 59.7s | FAIL / $0.0289 / 96% | FAIL / $0.0428 / 91% / C=ON(R1) | FAIL / $0.1385 / 197.7s | FAIL / $0.1391 / 235.8s (2x) |
-| `rust/two-bucket` | PASS / 32.5s | PASS / $0.0128 / 93% | PASS / $0.0630 / 85% / C=ON(R1) | PASS / $0.1225 / 162.5s | PASS / $0.1873 / 301.9s (2x) |
-| `rust/variable-length-quantity` | PASS / 11.0s | PASS / $0.0143 / 92% | PASS / $0.0096 / 87% / C=ON(R1) | PASS / $0.0346 / 35.7s | PASS / $0.0049 / 8.8s (1x) |
-| `rust/word-count` | PASS / 10.5s | PASS / $0.0019 / 76% | PASS / $0.0037 / 84% / C=ON | PASS / $0.0111 / 18.7s | PASS / $0.0033 / 8.2s (1x) |
-| `rust/wordy` | PASS / 29.7s | FAIL / $0.0199 / 94% | PASS / $0.0290 / 84% / C=ON(R1) | PASS / $0.0427 / 58.9s | PASS / $0.0201 / 39.9s (2x) |
-| `rust/xorcism` | PASS / 119.3s | PASS / $0.0214 / 94% | PASS / $0.0465 / 90% / C=ON(R1) | PASS / $0.1003 / 117.1s | PASS / $0.1047 / 167.8s (2x) |
+| `rust/accumulate` | PASS / 15.4s | PASS / $0.0041 / 83% | FAIL / $0.0059 / 91% / C=ON | PASS / $0.0110 / 22.5s | FAIL / $0.0062 / 17.3s (1x) |
+| `rust/acronym` | FAIL / 9.3s | FAIL / $0.0049 / 86% | PASS / $0.0027 / 87% / C=ON | PASS / $0.0113 / 18.0s | PASS / $0.0026 / 9.0s (1x) |
+| `rust/alphametics` | FAIL / 23.4s | FAIL / $0.0293 / 97% | PASS / $0.0402 / 89% / C=ON(R1) | FAIL / $0.1236 / 230.3s | FAIL / $0.0966 / 162.2s (2x) |
+| `rust/book-store` | FAIL / 12.6s | PASS / $0.0045 / 86% | PASS / $0.0233 / 92% / C=ON(R1) | PASS / $0.0722 / 343.1s | PASS / $0.0383 / 124.7s (2x) |
+| `rust/bowling` | PASS / 25.3s | PASS / $0.0373 / 96% | PASS / $0.0233 / 87% / C=ON(R1) | PASS / $0.0638 / 179.9s | PASS / $0.0628 / 98.2s (2x) |
+| `rust/decimal` | PASS / 42.5s | FAIL / $0.0196 / 94% | PASS / $0.0305 / 93% / C=ON(R1) | FAIL / $0.0808 / 103.0s | PASS / $0.0692 / 124.1s (2x) |
+| `rust/dot-dsl` | PASS / 25.1s | FAIL / $0.0077 / 90% | FAIL / $0.0121 / 84% / C=ON(R1) | FAIL / $0.0268 / 35.6s | FAIL / $0.0424 / 123.5s (2x) |
+| `rust/doubly-linked-list` | PASS / 69.0s | PASS / $0.0253 / 95% | PASS / $0.0541 / 88% / C=ON(R1) | PASS / $0.1570 / 195.0s | PASS / $0.1947 / 282.2s (2x) |
+| `rust/fizzy` | FAIL / 36.3s | FAIL / $0.0122 / 92% | FAIL / $0.0136 / 84% / C=ON(R1) | FAIL / $0.0715 / 79.0s | FAIL / $0.0415 / 77.2s (2x) |
+| `rust/forth` | PASS / 46.9s | FAIL / $0.0187 / 95% | FAIL / $0.0739 / 87% / C=ON(R1) | PASS / $0.1190 / 139.3s | PASS / $0.1107 / 230.0s (2x) |
+| `rust/grade-school` | FAIL / 11.1s | FAIL / $0.0068 / 87% | FAIL / $0.0101 / 81% / C=ON(R1) | FAIL / $0.0294 / 49.0s | FAIL / $0.0038 / 8.7s (1x) |
+| `rust/luhn-from` | PASS / 23.3s | PASS / $0.0069 / 89% | PASS / $0.0091 / 84% / C=ON(R1) | PASS / $0.0439 / 50.6s | PASS / $0.0466 / 78.9s (2x) |
+| `rust/macros` | FAIL / 13.6s | FAIL / $0.0050 / 86% | FAIL / $0.0157 / 90% / C=ON(R1) | FAIL / $0.0148 / 22.2s | FAIL / $0.0062 / 15.4s (1x) |
+| `rust/nucleotide-codons` | PASS / 87.8s | FAIL / $0.0339 / 96% | PASS / $0.0235 / 89% / C=ON(R1) | PASS / $0.0705 / 88.9s | PASS / $0.1001 / 174.9s (2x) |
+| `rust/ocr-numbers` | PASS / 26.0s | PASS / $0.0193 / 94% | PASS / $0.0057 / 88% / C=ON | PASS / $0.0738 / 95.4s | PASS / $0.0522 / 100.2s (2x) |
+| `rust/parallel-letter-frequency` | PASS / 14.8s | PASS / $0.0149 / 93% | PASS / $0.0086 / 90% / C=ON | PASS / $0.0202 / 29.2s | PASS / $0.0337 / 66.0s (2x) |
+| `rust/pig-latin` | PASS / 29.1s | PASS / $0.0035 / 79% | PASS / $0.0051 / 89% / C=ON | PASS / $0.0154 / 27.1s | FAIL / $0.0138 / 23.0s (1x) |
+| `rust/poker` | FAIL / 19.1s | FAIL / $0.0123 / 93% | FAIL / $0.0101 / 90% / C=ON | PASS / $0.0363 / 41.1s | PASS / $0.0385 / 66.6s (2x) |
+| `rust/react` | FAIL / 45.3s | FAIL / $0.0296 / 96% | FAIL / $0.0477 / 91% / C=ON(R1) | FAIL / $0.1156 / 86.4s | FAIL / $0.0569 / 101.0s (2x) |
+| `rust/robot-name` | PASS / 29.5s | PASS / $0.0089 / 91% | PASS / $0.0081 / 92% / C=ON | PASS / $0.0190 / 33.2s | FAIL / $0.0057 / 12.9s (1x) |
+| `rust/say` | PASS / 9.9s | PASS / $0.0030 / 77% | PASS / $0.0044 / 85% / C=ON | PASS / $0.0130 / 16.7s | PASS / $0.0054 / 10.2s (1x) |
+| `rust/scale-generator` | PASS / 59.7s | FAIL / $0.0289 / 96% | FAIL / $0.0644 / 95% / C=ON(R1) | FAIL / $0.1385 / 197.7s | FAIL / $0.1391 / 235.8s (2x) |
+| `rust/two-bucket` | PASS / 32.5s | PASS / $0.0128 / 93% | PASS / $0.0379 / 86% / C=ON(R1) | PASS / $0.1225 / 162.5s | PASS / $0.1873 / 301.9s (2x) |
+| `rust/variable-length-quantity` | PASS / 11.0s | PASS / $0.0143 / 92% | PASS / $0.0042 / 86% / C=ON | PASS / $0.0346 / 35.7s | PASS / $0.0049 / 8.8s (1x) |
+| `rust/word-count` | PASS / 10.5s | PASS / $0.0019 / 76% | PASS / $0.0087 / 82% / C=ON(R1) | PASS / $0.0111 / 18.7s | PASS / $0.0033 / 8.2s (1x) |
+| `rust/wordy` | PASS / 29.7s | FAIL / $0.0199 / 94% | PASS / $0.0228 / 85% / C=ON(R1) | PASS / $0.0427 / 58.9s | PASS / $0.0201 / 39.9s (2x) |
+| `rust/xorcism` | PASS / 119.3s | PASS / $0.0214 / 94% | PASS / $0.0725 / 90% / C=ON(R1) | PASS / $0.1003 / 117.1s | PASS / $0.1047 / 167.8s (2x) |

@@ -71,6 +71,15 @@ export const runShellTool: ToolHandler = {
     const command = String(args.command ?? "").trim();
     if (!command) return { isError: true, content: "command is required" };
 
+    // Workspace / Eval Boundary Guard (V0.8.2): unconditionally block forbidden paths/URLs
+    if (ctx.blockedCommandPatterns?.some((re) => re.test(command))) {
+      return {
+        isError: true,
+        exitCode: 126,
+        content: `BLOCKED_WORKSPACE_BOUNDARY: Command accesses a forbidden external path or URL outside the active workspace.`,
+      };
+    }
+
     // L2 Irreversible/External Action Policy Gate
     if (DANGEROUS_L2_PATTERNS.some((re) => re.test(command))) {
       const approved = ctx.approveL2 ? await ctx.approveL2("run_shell", { command }) : false;

@@ -1,6 +1,6 @@
 {
   "name": "prism-harness",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Cross-Model Coding Agent Harness (DeepSeek + Zhipu GLM + Kimi) with Lane-Sticky KV Cache preservation, isolated sub-agents, and deterministic tool/sandbox gates.",
   "type": "module",
   "bin": {

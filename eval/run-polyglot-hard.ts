@@ -318,6 +318,7 @@ async function runPrismTrial(
       enableDualEntry: false,
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
+      blockedShellPatterns: hiddenTests ? [/polyglot-benchmark/i, /\b(curl|wget)\s+.*https?:\/\//i] : undefined,
       maxMainTurns: 20,
       thinkingBudget: "medium",
     });

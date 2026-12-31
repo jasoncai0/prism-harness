@@ -101,6 +101,8 @@ export interface RunTaskOptions {
   requireNonZeroTests?: boolean;
   /** V0.6 P1: Enable Dual-Entry Routing (high-complexity tasks start Turn 1 directly on deepseek-reasoner) */
   enableDualEntry?: boolean;
+  /** V0.8.2: Optional shell command regexes blocked unconditionally (e.g. workspace boundary in evals) */
+  blockedShellPatterns?: RegExp[];
   maxMainTurns?: number;
   thinkingBudget?: ThinkingBudget;
   resumeSessionId?: string;
@@ -164,6 +166,7 @@ export class PrismEngine {
       signal: opts.signal,
       fileHashes: new Map<string, string>(),
       rollbackSnapshots: new Map<string, string | null>(),
+      blockedCommandPatterns: opts.blockedShellPatterns,
     };
 
     const policy: GatingPolicy = { ...DEFAULT_GATING_POLICY, ...(opts.gatingPolicy ?? {}) };
@@ -308,6 +311,21 @@ export class PrismEngine {
           layer: "Orchestrator",
           status: "warn",
           summary: `turn=${turn}/${turnBudget}`,
+        });
+      }
+
+      // V0.8.2: Long-Horizon Non-Convergence Escalation — if task hasn't converged past 55% of turn budget, escalate to deepseek-reasoner
+      const longHorizonTurn = Math.max(8, Math.floor(maxTurns * 0.55));
+      if (allowAdaptiveReasoner && !reasonerEscalated && turn >= longHorizonTurn) {
+        activeThinkingBudget = "high";
+        reasonerEscalated = true;
+        log(`[escalate:reasoner] Long-horizon task (turn=${turn}/${maxTurns}) — escalating main lane to deepseek-reasoner.`);
+        tracer.addInstantSpan({
+          name: "escalate:deepseek-reasoner (long_horizon)",
+          type: "harness",
+          layer: "Orchestrator",
+          status: "warn",
+          summary: `turn=${turn}/${maxTurns}`,
         });
       }
 

@@ -9,6 +9,8 @@ export interface ToolExecutionContext {
   rollbackSnapshots?: Map<string, string | null>;
   /** Approval callback for L2 irreversible/external actions */
   approveL2?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
+  /** Optional command regexes blocked unconditionally (e.g. out-of-workspace benchmark dirs in eval mode, V0.8.2) */
+  blockedCommandPatterns?: RegExp[];
 }
 
 export interface ToolExecutionResult {
