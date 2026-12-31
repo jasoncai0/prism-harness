@@ -14,6 +14,7 @@ import { captureWorkspaceCheckpoint, restoreWorkspaceCheckpoint, type WorkspaceC
 import { hasZeroTestsExecuted, runAdversarialTestAudit } from "./adversarial-test.js";
 import {
   buildFallbackDiffFromSnapshots,
+  compactDiffForCritic,
   countWorkspaceSourceFiles,
   DEFAULT_GATING_POLICY,
   inspectGitDiffStats,
@@ -894,12 +895,10 @@ export class PrismEngine {
 
     const primaryCritic = this.config.criticProvider === "kimi" ? this.adapters.kimi : this.adapters.glm;
     const fallbackCritic = this.config.criticProvider === "kimi" ? this.adapters.glm : this.adapters.kimi;
-    const criticAdapter = primaryCritic.isConfigured()
-      ? primaryCritic
-      : fallbackCritic.isConfigured()
-        ? fallbackCritic
-        : null;
-    if (!criticAdapter) return "skipped";
+    const criticCandidates = [primaryCritic, fallbackCritic].filter(
+      (a, idx, arr) => a.isConfigured() && arr.indexOf(a) === idx
+    );
+    if (criticCandidates.length === 0) return "skipped";
 
     gating.criticTriggered = true;
     gating.criticReason = opts.forceSubAgents
@@ -910,49 +909,61 @@ export class PrismEngine {
           ? `high_density_gate(lines=${diffStats.changedLines}>=${policy.minChangedLinesHighDensity})`
           : `risk_gate(files=${diffStats.changedFiles},lines=${diffStats.changedLines})`;
 
-    log(`[critic:${criticAdapter.id}] Running independent diff review (${gating.criticReason}, round ${criticRound + 1}/${this.config.maxCriticRounds})...`);
-    const criticSpanId = tracer.startSpan({
-      name: `critic:${criticAdapter.id} (round ${criticRound + 1}${isWrapUp ? ", wrap-up" : ""})`,
-      type: "critic",
-      layer: "Critic",
-      provider: criticAdapter.id,
-      model: this.config.providers[criticAdapter.id].model,
-      summary: gating.criticReason,
-    });
-    try {
-      const report = await this.runCriticSubAgent(
-        params.sessionId,
-        criticAdapter,
-        opts.task,
-        params.finalOutput,
-        toolCtx.rollbackSnapshots,
-        params.ledger,
-        opts.signal,
-        params.lastShellSummary
+    for (let ci = 0; ci < criticCandidates.length; ci++) {
+      const criticAdapter = criticCandidates[ci];
+      const isFailover = ci > 0;
+      log(
+        `[critic:${criticAdapter.id}] Running independent diff review${isFailover ? " (cross-provider failover)" : ""} (${gating.criticReason}, round ${criticRound + 1}/${this.config.maxCriticRounds})...`
       );
-      params.criticReports.push(report);
-      const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
-      tracer.endSpan(criticSpanId, {
-        status: isWrapUp && actionable.length > 0 ? "error" : actionable.length > 0 ? "warn" : "ok",
-        summary: `verdict=${report.verdict}, actionable=${actionable.length}${isWrapUp && actionable.length > 0 ? " (wrap-up dead-end)" : ""}`,
-        detail: JSON.stringify(report, null, 2).slice(0, 2000),
+      const criticSpanId = tracer.startSpan({
+        name: `critic:${criticAdapter.id} (round ${criticRound + 1}${isWrapUp ? ", wrap-up" : ""}${isFailover ? ", failover" : ""})`,
+        type: "critic",
+        layer: "Critic",
+        provider: criticAdapter.id,
+        model: this.config.providers[criticAdapter.id].model,
+        summary: gating.criticReason,
       });
-      if (report.verdict === "request_changes" && actionable.length > 0) {
-        log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
-        params.mainCtx.appendTailNotice(
-          `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
+      try {
+        const report = await this.runCriticSubAgent(
+          params.sessionId,
+          criticAdapter,
+          opts.task,
+          params.finalOutput,
+          toolCtx.rollbackSnapshots,
+          params.ledger,
+          opts.signal,
+          params.lastShellSummary
         );
-        return "rework";
+        params.criticReports.push(report);
+        const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
+        tracer.endSpan(criticSpanId, {
+          status: isWrapUp && actionable.length > 0 ? "error" : actionable.length > 0 ? "warn" : "ok",
+          summary: `verdict=${report.verdict}, actionable=${actionable.length}${isWrapUp && actionable.length > 0 ? " (wrap-up dead-end)" : ""}`,
+          detail: JSON.stringify(report, null, 2).slice(0, 2000),
+        });
+        if (report.verdict === "request_changes" && actionable.length > 0) {
+          log(`[critic:${criticAdapter.id}] Found ${actionable.length} Blocker/Bug issue(s); sending back to main lane.`);
+          params.mainCtx.appendTailNotice(
+            `Independent Critic (${criticAdapter.id}) found actionable issues:\n${JSON.stringify(actionable, null, 2)}\nFix ONLY these Blocker/Bug items without out-of-scope refactoring.`
+          );
+          return "rework";
+        }
+        log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
+        return "approved";
+      } catch (err) {
+        const msg = (err as Error).message;
+        tracer.endSpan(criticSpanId, { status: "warn", detail: msg });
+        const hasNext = ci + 1 < criticCandidates.length;
+        log(
+          `[critic:${criticAdapter.id}] DEGRADED (${hasNext ? `failing over to ${criticCandidates[ci + 1].id}` : "non-fatal"}): ${msg.slice(0, 180)}`
+        );
+        this.store.logEvent(params.sessionId, "subagent_degraded", "critic", criticAdapter.id, {
+          error: msg,
+          failoverTo: hasNext ? criticCandidates[ci + 1].id : undefined,
+        });
       }
-      log(`[critic:${criticAdapter.id}] Approved (0 Blocker/Bug findings).`);
-      return "approved";
-    } catch (err) {
-      const msg = (err as Error).message;
-      tracer.endSpan(criticSpanId, { status: "warn", detail: msg });
-      log(`[critic:${criticAdapter.id}] DEGRADED (non-fatal): ${msg.slice(0, 180)}`);
-      this.store.logEvent(params.sessionId, "subagent_degraded", "critic", criticAdapter.id, { error: msg });
-      return "skipped";
     }
+    return "skipped";
   }
 
   private async runExploreSubAgent(
@@ -1032,33 +1043,40 @@ export class PrismEngine {
     if (!diffText) {
       diffText = buildFallbackDiffFromSnapshots(this.config.workspaceDir, snapshots) || "(empty diff)";
     }
+    const compactedDiff = compactDiffForCritic(diffText, 12_000);
 
-    const ctx = new LaneContext(
-      "critic",
-      adapter.id,
-      [
-        "You are an independent code reviewer in a clean isolated context.",
-        "Only report concrete, high-confidence Blocker/Bug defects that clearly violate the specification; do NOT request speculative rewrites on working code.",
-        "Keep internal reasoning concise and output the raw JSON object directly without markdown code fences or extra prose.",
-        adapter.getPromptDialect("critic"),
-        'Return ONLY valid JSON matching: {"verdict":"approve"|"request_changes","findings":[{"severity":"Blocker"|"Bug"|"Nit","location":"file:line","description":"...","suggestedFix":"..."}]}',
-      ].join("\n\n")
-    );
-    ctx.append({
-      role: "user",
-      content: [
-        `Original Task:\n${task}`,
-        `Author Summary:\n${mainSummary}`,
-        lastShellSummary ? `Latest Verification Output:\n${lastShellSummary}` : "",
-        `Diff:\n${diffText}`,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    });
+    const criticSystem = [
+      "You are an independent code reviewer in a clean isolated context.",
+      "Audit the implementation diff against the specification along 4 concrete defect axes:",
+      "1. Input/output format & exact delimiters (exact operators/separators, whitespace, case-sensitivity, return types/lifetimes).",
+      "2. Edge cases & invalid/duplicate inputs (empty inputs, duplicates across collections, malformed syntax that must error or fail to compile).",
+      "3. Complexity & adversarial inputs (exponential expansion/recursion blowup, OOM or stack-overflow on nested definitions).",
+      "4. Public API, module paths & hygiene (exact exported module/macro paths, fully-qualified std paths in macros, trait bounds).",
+      "Only report concrete, high-confidence Blocker/Bug defects that clearly violate the specification; do NOT request speculative style refactors on working code.",
+      "Keep internal reasoning concise and output the raw JSON object directly without markdown code fences or extra prose.",
+      adapter.getPromptDialect("critic"),
+      'Return ONLY valid JSON matching: {"verdict":"approve"|"request_changes","findings":[{"severity":"Blocker"|"Bug"|"Nit","location":"file:line","description":"...","suggestedFix":"..."}]}',
+    ].join("\n\n");
+
+    const buildCriticCtx = (diffPayload: string) => {
+      const c = new LaneContext("critic", adapter.id, criticSystem);
+      c.append({
+        role: "user",
+        content: [
+          `Original Task:\n${task}`,
+          `Author Summary:\n${mainSummary}`,
+          lastShellSummary ? `Latest Verification Output:\n${lastShellSummary}` : "",
+          `Diff:\n${diffPayload}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      });
+      return c;
+    };
 
     const res = await adapter.complete({
       lane: "critic",
-      messages: ctx.getMessages(),
+      messages: buildCriticCtx(compactedDiff).getMessages(),
       tools: [],
       thinkingBudget: "low",
       temperature: 0.1,
@@ -1076,6 +1094,32 @@ export class PrismEngine {
         rawSummary: res.content,
       };
     }
+
+    // V0.8.4: If a reasoning Critic (e.g., glm-5) truncated mid-reasoning or returned malformed JSON,
+    // retry once on a fast non-reasoning fallback model (glm-4-plus) instead of silently approving.
+    if (adapter.id === "glm" && adapter.model !== "glm-4-plus") {
+      const retryRes = await adapter.complete({
+        lane: "critic",
+        messages: buildCriticCtx(compactDiffForCritic(diffText, 6_000)).getMessages(),
+        tools: [],
+        thinkingBudget: "low",
+        temperature: 0.1,
+        maxTokens: 4096,
+        modelOverride: "glm-4-plus",
+        signal,
+      });
+      ledger.recordUsage(retryRes.usage);
+      this.store.logUsage(sessionId, retryRes.usage);
+      const retryParsed = repairAndParseToolArgs(retryRes.content);
+      if (retryParsed.ok && Array.isArray(retryParsed.args.findings)) {
+        return {
+          verdict: retryParsed.args.verdict === "request_changes" ? "request_changes" : "approve",
+          findings: retryParsed.args.findings as CriticReport["findings"],
+          rawSummary: `[FALLBACK:glm-4-plus after finish=${res.finishReason}] ${retryRes.content}`,
+        };
+      }
+    }
+
     return {
       verdict: "approve",
       findings: [],

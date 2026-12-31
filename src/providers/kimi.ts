@@ -25,7 +25,12 @@ export class KimiAdapter implements ProviderAdapter {
   }
 
   async complete(req: ProviderRequest): Promise<ProviderResponse> {
-    return executeStreamingCompletion(this.config, this.config.model, req, this.limiter, {
+    const targetModel = req.modelOverride ?? this.config.model;
+    // Kimi K2.5 / K3+ reasoning-capable models strictly require temperature=1 (or omitted).
+    const normalizedReq: ProviderRequest = /^kimi-k(2\.5|3)/i.test(targetModel)
+      ? { ...req, temperature: undefined }
+      : req;
+    return executeStreamingCompletion(this.config, targetModel, normalizedReq, this.limiter, {
       forwardSameProviderReasoning: false,
       includeStreamUsage: true,
     });

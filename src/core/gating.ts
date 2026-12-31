@@ -211,3 +211,48 @@ export function shouldTriggerSecondCandidate(input: AdaptiveBoNDecisionInput): {
   }
   return { trigger: false, reason: "clean_fast_pass_1x" };
 }
+
+/**
+ * Compact a git diff for Critic review (V0.8.4):
+ * Folds trailing added inline test blocks (e.g. `#[cfg(test)]`) within each file diff so
+ * reasoning Critics spend their token budget auditing production code instead of self-test boilerplate.
+ */
+export function compactDiffForCritic(diffText: string, maxChars = 12_000): string {
+  const lines = diffText.split("\n");
+  const out: string[] = [];
+  let inFoldedTestBlock = false;
+  let foldedCount = 0;
+
+  const flushFolded = () => {
+    if (foldedCount > 0) {
+      out.push(`+ // ... [${foldedCount} lines of inline #[cfg(test)] self-tests omitted for critic focus] ...`);
+      foldedCount = 0;
+    }
+    inFoldedTestBlock = false;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+      flushFolded();
+      out.push(line);
+      continue;
+    }
+    if (!inFoldedTestBlock && /^\+\s*#\[cfg\(test\)\]/.test(line)) {
+      inFoldedTestBlock = true;
+      foldedCount = 1;
+      continue;
+    }
+    if (inFoldedTestBlock) {
+      if (line.startsWith("+") || line.startsWith(" ") || line === "") {
+        foldedCount += 1;
+        continue;
+      }
+      flushFolded();
+    }
+    out.push(line);
+  }
+  flushFolded();
+
+  const joined = out.join("\n");
+  return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars)}\n... [diff truncated at ${maxChars} chars]`;
+}

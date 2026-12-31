@@ -9,6 +9,7 @@ import { buildDshTraceDocument, TraceCollector } from "../src/core/trace.js";
 import { LaneContext } from "../src/core/context.js";
 import {
   buildFallbackDiffFromSnapshots,
+  compactDiffForCritic,
   countWorkspaceSourceFiles,
   inspectGitDiffStats,
   isHighDensityTask,
@@ -447,5 +448,21 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
     const cut = smartTruncateOutput(noisyBuild, 1200, true);
     expect(cut).toContain("error[E0382]: borrow of moved value");
     expect(cut).toContain("error: could not compile");
+
+    // V0.8.4 Critic diff compaction folds inline #[cfg(test)] blocks while keeping production code intact
+    const rustDiff = [
+      "diff --git a/src/lib.rs b/src/lib.rs",
+      "+++ b/src/lib.rs",
+      "+pub fn solve(s: &str) -> bool { s.contains(\"==\") }",
+      "+#[cfg(test)]",
+      "+mod tests {",
+      "+    #[test]",
+      "+    fn t1() { assert!(super::solve(\"a == b\")); }",
+      "+}",
+    ].join("\n");
+    const compacted = compactDiffForCritic(rustDiff, 12_000);
+    expect(compacted).toContain('pub fn solve(s: &str) -> bool { s.contains("==") }');
+    expect(compacted).toContain("5 lines of inline #[cfg(test)] self-tests omitted");
+    expect(compacted).not.toContain("fn t1()");
   });
 });

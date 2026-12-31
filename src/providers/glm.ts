@@ -23,7 +23,7 @@ export class GlmAdapter implements ProviderAdapter {
   }
 
   async complete(req: ProviderRequest): Promise<ProviderResponse> {
-    return executeStreamingCompletion(this.config, this.config.model, req, this.limiter, {
+    return executeStreamingCompletion(this.config, req.modelOverride ?? this.config.model, req, this.limiter, {
       forwardSameProviderReasoning: false,
       includeStreamUsage: true,
     });

@@ -7,6 +7,8 @@ export interface ProviderRequest {
   thinkingBudget: ThinkingBudget;
   temperature?: number;
   maxTokens?: number;
+  /** Optional model override within the same provider (e.g., fast non-reasoning fallback on truncation) */
+  modelOverride?: string;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
