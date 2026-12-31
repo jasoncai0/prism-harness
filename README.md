@@ -40,9 +40,10 @@ bash eval/harbor/run_g1_g4.sh NovitaAI/tb21-code-debug 5
 - `src/tools/`：分治 Edit 引擎（`fs-edit.ts`）、尊重 `.gitignore` 的检索工具（`search.ts`）、防 TTY 死锁与 `pipefail` Shell（`shell.ts`）、AST 符号大纲（`syntax-outline.ts`）、按车道冻结的工具注册表（`registry.ts`）
 - `eval/`：本地 G2 vs G3 消融评测、官方 Aider Polyglot 放量三方评测（支持断点续跑与 `prism.trace.v1` 落盘）、类 Langfuse 树形对比可视化与 Harbor 容器适配器
 
-## 演进 Roadmap（V0.8+）
+## 演进 Roadmap（0.x 评测调优期 → 1.x 交互产品期）
 
-- **已落地（V0.8 内核增强）**：`#1` 连续盲写不验证抑制、`#3` 语义级旧失败日志折叠（保留源码与最新 2 次输出）、`#5` `run_shell` 首个错误根因优先截断、`#6` Explore 代码切片确定性预加载 + Critic 附带最新测试摘要。
+- **版本约定**：当前跑题评测与内核调优阶段版本号一律控制在 `0.x.x`（现行 `0.8.0`）；仅在性能与效果稳定达标、进入交互层功能迭代（REPL / TUI / 可视化 Trace 查看器）后，版本号才允许升至 `1.x.x`。
+- **已落地（0.8.0 内核增强）**：`#1` 连续盲写不验证抑制、`#3` 语义级旧失败日志折叠（保留源码与最新 2 次输出）、`#5` `run_shell` 首个错误根因优先截断、`#6` Explore 代码切片确定性预加载 + Critic 附带最新测试摘要。
 - **未来规划（须经单变量 A/B 评估门禁后执行）**：
   - **#2 错误停滞信号升级**：用错误指纹重复/失败用例停滞替代「任意 2 连败升 R1」，评估跨语言误判/漏判后再决定是否替换。
   - **#4 契约优先（Contract-First）提示协议**：在主车道 System Prompt 固化「API 契约 + 边界不变量」3 步纪律，须经单变量 A/B 确认不引发简单题输出 Token 膨胀与工具调用退化后再合入。
