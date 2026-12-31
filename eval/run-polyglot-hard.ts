@@ -151,7 +151,11 @@ function materializeExercise(ex: HardExercise, hiddenTests: boolean): string {
 }
 
 function gradeExercise(workDir: string, ex: HardExercise): boolean {
-  // Restore pristine official test files prior to grading
+  // Restore pristine official test files (and full Rust `tests/` dir including sub-fixtures like `tests/invalid/`) prior to grading
+  const rustTestsSrc = path.join(ex.srcDir, "tests");
+  if (ex.lang === "rust" && fs.existsSync(rustTestsSrc)) {
+    fs.cpSync(rustTestsSrc, path.join(workDir, "tests"), { recursive: true, force: true });
+  }
   for (const rel of ex.testFiles) {
     const src = path.join(ex.srcDir, rel);
     const dst = path.join(workDir, rel);

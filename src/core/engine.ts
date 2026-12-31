@@ -1095,28 +1095,32 @@ export class PrismEngine {
       };
     }
 
-    // V0.8.4: If a reasoning Critic (e.g., glm-5) truncated mid-reasoning or returned malformed JSON,
-    // retry once on a fast non-reasoning fallback model (glm-4-plus) instead of silently approving.
-    if (adapter.id === "glm" && adapter.model !== "glm-4-plus") {
-      const retryRes = await adapter.complete({
-        lane: "critic",
-        messages: buildCriticCtx(compactDiffForCritic(diffText, 6_000)).getMessages(),
-        tools: [],
-        thinkingBudget: "low",
-        temperature: 0.1,
-        maxTokens: 4096,
-        modelOverride: "glm-4-plus",
-        signal,
-      });
-      ledger.recordUsage(retryRes.usage);
-      this.store.logUsage(sessionId, retryRes.usage);
-      const retryParsed = repairAndParseToolArgs(retryRes.content);
-      if (retryParsed.ok && Array.isArray(retryParsed.args.findings)) {
-        return {
-          verdict: retryParsed.args.verdict === "request_changes" ? "request_changes" : "approve",
-          findings: retryParsed.args.findings as CriticReport["findings"],
-          rawSummary: `[FALLBACK:glm-4-plus after finish=${res.finishReason}] ${retryRes.content}`,
-        };
+    // V0.8.4: If a reasoning Critic (e.g., glm-5 / glm-5.3-flash) truncated mid-reasoning or returned malformed JSON,
+    // retry once on a fast non-reasoning free-tier fallback model (glm-4-flash) instead of silently approving.
+    if (adapter.id === "glm" && adapter.model !== "glm-4-flash") {
+      try {
+        const retryRes = await adapter.complete({
+          lane: "critic",
+          messages: buildCriticCtx(compactDiffForCritic(diffText, 6_000)).getMessages(),
+          tools: [],
+          thinkingBudget: "low",
+          temperature: 0.1,
+          maxTokens: 4096,
+          modelOverride: "glm-4-flash",
+          signal,
+        });
+        ledger.recordUsage(retryRes.usage);
+        this.store.logUsage(sessionId, retryRes.usage);
+        const retryParsed = repairAndParseToolArgs(retryRes.content);
+        if (retryParsed.ok && Array.isArray(retryParsed.args.findings)) {
+          return {
+            verdict: retryParsed.args.verdict === "request_changes" ? "request_changes" : "approve",
+            findings: retryParsed.args.findings as CriticReport["findings"],
+            rawSummary: `[FALLBACK:glm-4-flash after finish=${res.finishReason}] ${retryRes.content}`,
+          };
+        }
+      } catch {
+        // non-fatal fallback failure; return parse-fallback marker below
       }
     }
 
