@@ -14,7 +14,8 @@
     "smoke": "tsx src/index.ts smoke",
     "eval:ablation": "tsx eval/run-ablation.ts",
     "eval:polyglot": "tsx eval/run-polyglot-32.ts",
-    "eval:polyglot:73": "tsx eval/run-polyglot-32.ts 40 4 --resume"
+    "eval:polyglot:73": "tsx eval/run-polyglot-32.ts 40 4 --resume",
+    "eval:regress": "tsx eval/check-regression.ts"
   },
   "engines": {
     "node": ">=22.0.0"
