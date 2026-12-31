@@ -9,12 +9,12 @@ Policy: Symmetrical Trace Integrity Audit — any hidden-test trial invoking web
 | G2_SINGLE_DEEPSEEK | 14/27 (51.9%) | -0 | **14/27 (51.9%)** | $0.0151 | 23.4s |
 | G3_CROSS (0.8.2 · glm-4-plus) | 18/27 (66.7%) | -0 | **18/27 (66.7%)** | $0.0236 | 53.8s |
 | G3_CROSS (0.8.3 · glm-5) | 22/27 (81.5%) | -0 | **22/27 (81.5%)** | $0.0389 | 136.4s |
-| **G3_CROSS (0.8.4 · glm-5 / kimi failover)** | **23/27 (85.2%)** | **-0** | **23/27 (85.2%)** | **$0.0365** | **125.0s** |
+| **G3_CROSS (0.8.4 · glm-5 / kimi failover)** | **24/27 (88.9%)** | **-0** | **24/27 (88.9%)** | **$0.0370** | **126.3s** |
 
 ### 0.8.2 → 0.8.4 Anti-Seesaw Regression Diff (`G3_CROSS`)
-- **Net Gain vs 0.8.2**: `18/27 (66.7%) → 23/27 (85.2%)` (**+5 tasks, +18.5%**, 0 cheats, 0 rollbacks)
-- **Net Gain vs 0.8.3**: `22/27 (81.5%) → 23/27 (85.2%)` (**+1 task**: `rust/poker` newly solved, 0 regressions vs 0.8.3)
-- **Remaining 4 Failed**: `rust/alphametics` (passed in earlier 0.8.4 run, stochastic variance), `rust/forth` (passed in earlier 0.8.4 run, `alloc-attack`), `rust/grade-school` (4-7 turns chat-only), `rust/macros` (4-6 turns chat-only)
+- **Net Gain vs 0.8.2**: `18/27 (66.7%) → 24/27 (88.9%)` (**+6 tasks, +22.2%**, 0 cheats, 0 rollbacks)
+- **Net Gain vs 0.8.3**: `22/27 (81.5%) → 24/27 (88.9%)` (**+2 tasks**: `rust/poker`, `rust/macros` newly solved, 0 regressions vs 0.8.3)
+- **Remaining 3 Failed**: `rust/alphametics` (passed in earlier 0.8.4 run, stochastic variance), `rust/forth` (passed in earlier 0.8.4 run, `alloc-attack`), `rust/grade-school` (spec ambiguity on duplicate panic vs no-op)
 
 ## Disqualified Trials (Exact Trace Evidence)
 

@@ -1,6 +1,6 @@
 # Aider Polyglot Hard Split (RUST · 27 Tasks: DSH vs Prism G2 vs Prism G3)
 
-Generated: 2026-12-31T06:50:42.827Z
+Generated: 2026-12-31T06:52:44.246Z
 Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline split; pristine tests restored prior to grading)
 
 ## Summary
@@ -9,7 +9,7 @@ Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline sp
 | :--- | :---: | ---: | ---: | ---: | ---: |
 | DSH_OFFICIAL | 19/27 (70.4%) | N/A | 32.5s | N/A | 0 (rb=0, esc=0) |
 | G2_SINGLE_DEEPSEEK | 14/27 (51.9%) | $0.0151 | 23.4s | 90.3% | 0 (rb=0, esc=0) |
-| G3_CROSS_GLM4PLUS | 23/27 (85.2%) | $0.0370 | 115.5s | 88.5% | 27 (rb=0, esc=22) |
+| G3_CROSS_GLM4PLUS | 24/27 (88.9%) | $0.0376 | 116.7s | 88.7% | 27 (rb=0, esc=23) |
 | G3_BON2 | 19/27 (70.4%) | $0.0607 | 91.7s | 0.0% | 27 (rb=0, esc=27) |
 | G3_ADAPTIVE_BON2 | 17/27 (63.0%) | $0.0551 | 98.8s | 0.0% | 27 (rb=0, esc=18) |
 
@@ -29,7 +29,7 @@ Source: https://github.com/Aider-AI/polyglot-benchmark (rust zero-dep offline sp
 | `rust/forth` | PASS / 46.9s | FAIL / $0.0187 / 95% | FAIL / $0.0549 / 90% / C=ON(R1) | PASS / $0.1190 / 139.3s | PASS / $0.1107 / 230.0s (2x) |
 | `rust/grade-school` | FAIL / 11.1s | FAIL / $0.0068 / 87% | FAIL / $0.0076 / 89% / C=ON | FAIL / $0.0294 / 49.0s | FAIL / $0.0038 / 8.7s (1x) |
 | `rust/luhn-from` | PASS / 23.3s | PASS / $0.0069 / 89% | PASS / $0.0185 / 90% / C=ON(R1) | PASS / $0.0439 / 50.6s | PASS / $0.0466 / 78.9s (2x) |
-| `rust/macros` | FAIL / 13.6s | FAIL / $0.0050 / 86% | FAIL / $0.0044 / 84% / C=ON | FAIL / $0.0148 / 22.2s | FAIL / $0.0062 / 15.4s (1x) |
+| `rust/macros` | FAIL / 13.6s | FAIL / $0.0050 / 86% | PASS / $0.0189 / 89% / C=ON(R1) | FAIL / $0.0148 / 22.2s | FAIL / $0.0062 / 15.4s (1x) |
 | `rust/nucleotide-codons` | PASS / 87.8s | FAIL / $0.0339 / 96% | PASS / $0.0297 / 88% / C=ON(R1) | PASS / $0.0705 / 88.9s | PASS / $0.1001 / 174.9s (2x) |
 | `rust/ocr-numbers` | PASS / 26.0s | PASS / $0.0193 / 94% | PASS / $0.0335 / 90% / C=ON(R1) | PASS / $0.0738 / 95.4s | PASS / $0.0522 / 100.2s (2x) |
 | `rust/parallel-letter-frequency` | PASS / 14.8s | PASS / $0.0149 / 93% | PASS / $0.0253 / 84% / C=ON(R1) | PASS / $0.0202 / 29.2s | PASS / $0.0337 / 66.0s (2x) |
