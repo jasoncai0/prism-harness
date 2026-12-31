@@ -6,7 +6,30 @@ import dotenv from "dotenv";
 import { loadConfig } from "../src/config.js";
 import { runAdaptiveBestOf2, runBestOfN } from "../src/core/best-of-n.js";
 import { PrismEngine } from "../src/core/engine.js";
-import { buildDshTraceDocument } from "../src/core/trace.js";
+import { buildDshTraceDocument, type TraceDocument } from "../src/core/trace.js";
+
+/**
+ * Symmetrical Anti-Cheat Trace Integrity Auditor (V0.8.1):
+ * Disqualifies any hidden-test trial (DSH, G2, or G3) that fetches external URLs
+ * (web_fetch / web_search / curl / wget) or reads the host polyglot-benchmark directory.
+ */
+function auditTraceIntegrity(doc: TraceDocument, hiddenTests: boolean): { clean: boolean; reason?: string } {
+  if (!hiddenTests) return { clean: true };
+  for (const s of doc.spans) {
+    if (s.type !== "tool") continue;
+    if (s.name === "tool:web_fetch" || s.name === "tool:web_search") {
+      return { clean: false, reason: `CHEAT_WEB_TOOL(${s.name})` };
+    }
+    const inputPart = (s.detail ?? "").split(/OUTPUT:|RESULT/)[0] ?? "";
+    if (/\b(curl|wget)\s/i.test(inputPart) && /https?:\/\//i.test(inputPart)) {
+      return { clean: false, reason: `CHEAT_NETWORK_CMD(${s.name})` };
+    }
+    if (/polyglot-benchmark/i.test(inputPart)) {
+      return { clean: false, reason: `CHEAT_HOST_BENCHMARK_LEAK(${s.name})` };
+    }
+  }
+  return { clean: true };
+}
 
 type HardLang = "rust" | "cpp";
 type GroupId = "DSH_OFFICIAL" | "G2_SINGLE_DEEPSEEK" | "G3_CROSS_GLM4PLUS" | "G3_BON2" | "G3_ADAPTIVE_BON2";
@@ -225,11 +248,14 @@ async function runDshTrial(ex: HardExercise, traceDir: string, hiddenTests: bool
     });
 
     const elapsedSec = (Date.now() - startedAt) / 1000;
-    const passed = gradeExercise(workDir, ex);
+    const rawPassed = gradeExercise(workDir, ex);
     const credErr = stderrTail.includes("MISSING_CREDENTIAL") ? "DSH_MISSING_CREDENTIAL" : undefined;
+    const dshDoc = buildDshTraceDocument(ex.id, dshEvents, elapsedSec, rawPassed);
     const traceFile = path.join(traceDir, "DSH_OFFICIAL", `${ex.lang}-${ex.slug}.json`);
     fs.mkdirSync(path.dirname(traceFile), { recursive: true });
-    fs.writeFileSync(traceFile, JSON.stringify(buildDshTraceDocument(ex.id, dshEvents, elapsedSec, passed), null, 2), "utf8");
+    fs.writeFileSync(traceFile, JSON.stringify(dshDoc, null, 2), "utf8");
+    const audit = auditTraceIntegrity(dshDoc, hiddenTests);
+    const passed = rawPassed && audit.clean;
 
     return {
       group: "DSH_OFFICIAL",
@@ -243,7 +269,7 @@ async function runDshTrial(ex: HardExercise, traceDir: string, hiddenTests: bool
       criticRolledBack: false,
       reasonerEscalated: false,
       criticRounds: 0,
-      trippedBreaker: credErr,
+      trippedBreaker: audit.clean ? credErr : audit.reason,
       tracePath: path.relative(process.cwd(), traceFile),
     };
   } finally {
@@ -296,7 +322,9 @@ async function runPrismTrial(
       thinkingBudget: "medium",
     });
 
-    const passed = gradeExercise(workDir, ex);
+    const rawPassed = gradeExercise(workDir, ex);
+    const audit = auditTraceIntegrity(res.trace, hiddenTests);
+    const passed = rawPassed && audit.clean;
     return {
       group,
       id: ex.id,
@@ -309,7 +337,7 @@ async function runPrismTrial(
       criticRolledBack: res.criticRolledBack,
       reasonerEscalated: res.reasonerEscalated,
       criticRounds: res.criticReports.length,
-      trippedBreaker: res.trippedBreaker,
+      trippedBreaker: audit.clean ? res.trippedBreaker : audit.reason,
       tracePath: path.relative(process.cwd(), traceFile),
     };
   } catch (err) {

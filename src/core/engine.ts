@@ -380,17 +380,17 @@ export class PrismEngine {
           consecutiveWriteTurnsWithoutShell = 0;
         } else if (batchStats.writeRan) {
           consecutiveWriteTurnsWithoutShell += 1;
-          if (consecutiveWriteTurnsWithoutShell >= 2) {
+          if (consecutiveWriteTurnsWithoutShell >= 3) {
             consecutiveWriteTurnsWithoutShell = 0;
             mainCtx.appendTailNotice(
-              "You have modified files for 2 consecutive turns without running verification. Run your compile/test command via run_shell now before making further edits."
+              "You have modified files for 3 consecutive turns without running verification. Run your compile/test command via run_shell now before making further edits."
             );
             tracer.addInstantSpan({
               name: "harness:write_without_verify_guard",
               type: "harness",
               layer: "Orchestrator",
               status: "warn",
-              summary: "2 consecutive write turns without run_shell",
+              summary: "3 consecutive write turns without run_shell",
             });
           }
         }
