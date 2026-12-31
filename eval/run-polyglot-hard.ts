@@ -286,8 +286,8 @@ async function runPrismTrial(
 ): Promise<HardTrial> {
   const workDir = materializeExercise(ex, hiddenTests);
   const config = loadConfig(workDir, envPath);
-  config.maxUsdPerTask = 0.6;
-  config.maxWallClockSec = 240;
+  config.maxUsdPerTask = 0.8;
+  config.maxWallClockSec = 300;
 
   const engine = new PrismEngine(config);
   const traceFile = path.join(traceDir, group, `${ex.lang}-${ex.slug}.json`);
@@ -319,7 +319,7 @@ async function runPrismTrial(
       enableExploreSubAgent: group === "G3_CROSS_GLM4PLUS",
       enableCriticReview: group === "G3_CROSS_GLM4PLUS",
       blockedShellPatterns: hiddenTests ? [/polyglot-benchmark/i, /\b(curl|wget)\s+.*https?:\/\//i] : undefined,
-      maxMainTurns: 20,
+      maxMainTurns: 30,
       thinkingBudget: "medium",
     });
 
@@ -538,14 +538,17 @@ async function main(): Promise<void> {
   const concurrency = Number(process.argv.find((a) => a.startsWith("--conc="))?.split("=")[1] ?? "3");
   const resume = !process.argv.includes("--no-resume");
   const hiddenTests = process.argv.includes("--hidden-tests");
+  const onlyArg = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
+  const onlySlugs = onlyArg ? new Set(onlyArg.split(",").map((s) => s.trim()).filter(Boolean)) : null;
   const traceSubDir = hiddenTests ? path.join(traceDir, "hidden") : traceDir;
 
   if (!process.env.DEEPSEEK_API_KEY) {
     throw new Error(`DEEPSEEK_API_KEY not found in ${envPath}`);
   }
 
-  const exercises = loadHardExercises(polyRoot, lang);
-  const totalTasks = exercises.length;
+  const allExercises = loadHardExercises(polyRoot, lang);
+  const totalTasks = allExercises.length;
+  const exercises = onlySlugs ? allExercises.filter((ex) => onlySlugs.has(ex.slug) || onlySlugs.has(ex.id)) : allExercises;
   const suffix = hiddenTests ? "-hidden" : "";
   const jsonPath = path.join(outDir, `polyglot-${lang}-${totalTasks}${suffix}.json`);
   const allResults: HardTrial[] = [];
@@ -556,7 +559,7 @@ async function main(): Promise<void> {
     console.log(`[resume] Loaded ${prev.length} existing trials from ${jsonPath}`);
   }
 
-  const hasDone = (group: GroupId, id: string) => allResults.some((r) => r.group === group && r.id === id);
+  const hasDone = (group: GroupId, id: string) => !onlySlugs && allResults.some((r) => r.group === group && r.id === id);
   const recordTrial = (rec: HardTrial) => {
     const idx = allResults.findIndex((r) => r.group === rec.group && r.id === rec.id);
     if (idx >= 0) allResults[idx] = rec;
@@ -585,21 +588,6 @@ async function main(): Promise<void> {
       const rec = await runPrismTrial(group, ex, envPath, traceSubDir, hiddenTests);
       console.log(
         `[${group}] ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | kv=${(rec.deepseekKvHitRate * 100).toFixed(1)}% | critic=${rec.criticTriggered}${rec.criticRolledBack ? "(RB)" : ""}${rec.reasonerEscalated ? "(R1)" : ""}`
-      );
-      recordTrial(rec);
-      return rec;
-    });
-  }
-
-  for (const bonGroup of ["G3_BON2", "G3_ADAPTIVE_BON2"] as const) {
-    if (!groupsToRun.includes(bonGroup)) continue;
-    const isAdaptive = bonGroup === "G3_ADAPTIVE_BON2";
-    const pending = exercises.filter((ex) => !hasDone(bonGroup, ex.id));
-    console.log(`\n--- Running ${bonGroup} (${pending.length}/${totalTasks} pending, conc=${Math.min(2, concurrency)}) ---`);
-    await runPool(pending, Math.min(2, concurrency), async (ex) => {
-      const rec = await runBestOf2Trial(ex, envPath, hiddenTests, isAdaptive);
-      console.log(
-        `[${bonGroup.padEnd(16)}] ${rec.id.padEnd(32)} ${rec.passed ? "PASS" : "FAIL"} | $${rec.usd.toFixed(4)} | ${rec.elapsedSec.toFixed(1)}s | 2nd=${rec.reasonerEscalated} | ${rec.trippedBreaker ?? ""}`
       );
       recordTrial(rec);
       return rec;

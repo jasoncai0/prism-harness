@@ -314,8 +314,8 @@ export class PrismEngine {
         });
       }
 
-      // V0.8.2: Long-Horizon Non-Convergence Escalation — if task hasn't converged past 55% of turn budget, escalate to deepseek-reasoner
-      const longHorizonTurn = Math.max(8, Math.floor(maxTurns * 0.55));
+      // V0.8.3: Long-Horizon Non-Convergence Escalation — cap at turn 10 so raising maxMainTurns preserves timely R1 escalation
+      const longHorizonTurn = Math.min(10, Math.max(8, Math.floor(maxTurns * 0.55)));
       if (allowAdaptiveReasoner && !reasonerEscalated && turn >= longHorizonTurn) {
         activeThinkingBudget = "high";
         reasonerEscalated = true;
@@ -1039,6 +1039,7 @@ export class PrismEngine {
       [
         "You are an independent code reviewer in a clean isolated context.",
         "Only report concrete, high-confidence Blocker/Bug defects that clearly violate the specification; do NOT request speculative rewrites on working code.",
+        "Keep internal reasoning concise and output the raw JSON object directly without markdown code fences or extra prose.",
         adapter.getPromptDialect("critic"),
         'Return ONLY valid JSON matching: {"verdict":"approve"|"request_changes","findings":[{"severity":"Blocker"|"Bug"|"Nit","location":"file:line","description":"...","suggestedFix":"..."}]}',
       ].join("\n\n")
@@ -1061,6 +1062,7 @@ export class PrismEngine {
       tools: [],
       thinkingBudget: "low",
       temperature: 0.1,
+      maxTokens: 16384,
       signal,
     });
     ledger.recordUsage(res.usage);
@@ -1074,7 +1076,11 @@ export class PrismEngine {
         rawSummary: res.content,
       };
     }
-    return { verdict: "approve", findings: [], rawSummary: res.content };
+    return {
+      verdict: "approve",
+      findings: [],
+      rawSummary: `[CRITIC_PARSE_FALLBACK finish=${res.finishReason}] ${res.content}`,
+    };
   }
 
   close(): void {
