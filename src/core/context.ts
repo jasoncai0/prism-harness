@@ -32,6 +32,7 @@ export class LaneContext {
   private readonly lowWatermarkChars: number;
   private readonly maskCooldownTurns: number;
   private lastMaskTurn = -999;
+  private lastPruneTurn = -999;
 
   constructor(
     public readonly lane: LaneRole,
@@ -132,6 +133,46 @@ export class LaneContext {
       this.lastMaskTurn = currentTurn;
     }
     return maskedCount;
+  }
+
+  /**
+   * Semantic Superseded-Error Pruning (V0.8 #3):
+   * When multiple failing run_shell outputs accumulate during long debug loops,
+   * collapses older superseded shell error logs (> keepRecentRuns ago) into 1-line summaries
+   * while NEVER touching source file reads or the latest shell runs.
+   */
+  pruneSupersededShellErrors(currentTurn: number, keepRecentRuns = 2): number {
+    if (currentTurn - this.lastPruneTurn < Math.max(2, Math.floor(this.maskCooldownTurns / 2))) {
+      return 0;
+    }
+    const failingShellIndices: number[] = [];
+    for (let i = 1; i < this.messages.length; i++) {
+      const m = this.messages[i];
+      if (
+        m.role === "tool" &&
+        m.toolName === "run_shell" &&
+        !m.masked &&
+        m.content.length > 400 &&
+        !/^exit_code=0\b/.test(m.content)
+      ) {
+        failingShellIndices.push(i);
+      }
+    }
+    if (failingShellIndices.length <= keepRecentRuns) return 0;
+
+    const toPrune = failingShellIndices.slice(0, failingShellIndices.length - keepRecentRuns);
+    let pruned = 0;
+    for (const idx of toPrune) {
+      const m = this.messages[idx];
+      const firstLine = m.content.split("\n").slice(0, 2).join(" | ").slice(0, 160);
+      m.content = `[SUPERSEDED_SHELL_ERROR original_chars=${m.content.length}] ${firstLine} (superseded by newer run_shell output)`;
+      m.masked = true;
+      pruned += 1;
+    }
+    if (pruned > 0) {
+      this.lastPruneTurn = currentTurn;
+    }
+    return pruned;
   }
 
   resetFromCheckpoint(packet: HandoffPacket, reason: string): void {

@@ -40,10 +40,14 @@ bash eval/harbor/run_g1_g4.sh NovitaAI/tb21-code-debug 5
 - `src/tools/`：分治 Edit 引擎（`fs-edit.ts`）、尊重 `.gitignore` 的检索工具（`search.ts`）、防 TTY 死锁与 `pipefail` Shell（`shell.ts`）、AST 符号大纲（`syntax-outline.ts`）、按车道冻结的工具注册表（`registry.ts`）
 - `eval/`：本地 G2 vs G3 消融评测、官方 Aider Polyglot 放量三方评测（支持断点续跑与 `prism.trace.v1` 落盘）、类 Langfuse 树形对比可视化与 Harbor 容器适配器
 
-## 演进 Roadmap（V0.6+）
+## 演进 Roadmap（V0.8+）
 
-- **放量完备评测集（32 → 73 → 225 题全量 Polyglot）**：当前 32 题集（16 Python + 16 Go）上 `DSH` 与 `Prism G3 (V0.5)` 均已达到 `32/32 (100.0%)`（`G3` 均耗时 `10.9s` 快于 `DSH` 的 `11.7s`）。下一步先放量走完本地全量 **Python (34) + Go (39) = 73 题**（`npm run eval:polyglot:73`），再扩展至 JavaScript / Rust / Java / C++（最高 225 题），在更高难度失分区持续校准。
-- **双入口策略（Dual-Entry Routing · 待完备评测验证后上线）**：在默认「`deepseek-chat` 起手 + 失败升级 `deepseek-reasoner`」之外，规划入口复杂度路由——对跨 ≥3 文件架构重构、复杂状态机/并发/算法硬题直接从第 1 步走 `deepseek-reasoner` 直通档，省掉前 2 次试错延迟。**上线硬门禁**：必须在放量评测集上验证解决率不降且延迟/成本帕累托更优后方可合入默认策略。
+- **已落地（V0.8 内核增强）**：`#1` 连续盲写不验证抑制、`#3` 语义级旧失败日志折叠（保留源码与最新 2 次输出）、`#5` `run_shell` 首个错误根因优先截断、`#6` Explore 代码切片确定性预加载 + Critic 附带最新测试摘要。
+- **未来规划（须经单变量 A/B 评估门禁后执行）**：
+  - **#2 错误停滞信号升级**：用错误指纹重复/失败用例停滞替代「任意 2 连败升 R1」，评估跨语言误判/漏判后再决定是否替换。
+  - **#4 契约优先（Contract-First）提示协议**：在主车道 System Prompt 固化「API 契约 + 边界不变量」3 步纪律，须经单变量 A/B 确认不引发简单题输出 Token 膨胀与工具调用退化后再合入。
+  - **双入口策略（Dual-Entry Routing）**：仅在大仓（≥20 文件）跨模块架构重构场景按需直通 `deepseek-reasoner`，须经多文件大仓帕累托评测门禁后上线。
+  - **放量完备评测集（73 → 225 题全量 Polyglot + 50–500 文件开源大仓）**：持续在真实多文件仓与高难隐藏测试集上校准。
 
 ## License
 

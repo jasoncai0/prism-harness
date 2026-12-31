@@ -1,4 +1,6 @@
 import { execSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import type { PrismConfig } from "../config.js";
 import { DeepSeekAdapter } from "../providers/deepseek.js";
@@ -32,6 +34,50 @@ export { countWorkspaceSourceFiles, DEFAULT_GATING_POLICY, inspectGitDiffStats }
 export type { TraceDocument, TraceSpan } from "./trace.js";
 
 export type TopologyMode = "scheme_b" | "scheme_a";
+
+/**
+ * Deterministically prefetches verified code slices from Explore sub-agent `path:line` pointers (V0.8 #6)
+ * and seeds `fileHashes` so the Main Lane can edit immediately on Turn 1 without redundant read_file turns.
+ */
+export function prefetchExploreSnippets(
+  workspaceDir: string,
+  exploreText: string,
+  fileHashes?: Map<string, string>,
+  maxSlices = 4,
+  windowLines = 30
+): string {
+  if (!exploreText.trim()) return "";
+  const seen = new Set<string>();
+  const slices: string[] = [];
+  const regex = /\b([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(exploreText)) !== null && slices.length < maxSlices) {
+    const rel = m[1];
+    const startNum = Math.max(1, Number(m[2]));
+    const endNum = m[3] ? Number(m[3]) : startNum + windowLines - 1;
+    const key = `${rel}:${startNum}`;
+    if (seen.has(key)) continue;
+    const abs = path.resolve(workspaceDir, rel);
+    if (!abs.startsWith(path.resolve(workspaceDir)) || !fs.existsSync(abs)) continue;
+    try {
+      const stat = fs.statSync(abs);
+      if (!stat.isFile() || stat.size > 256 * 1024) continue;
+      const raw = fs.readFileSync(abs, "utf8");
+      if (fileHashes && !fileHashes.has(abs)) {
+        fileHashes.set(abs, crypto.createHash("sha256").update(raw).digest("hex"));
+      }
+      const lines = raw.split("\n");
+      const from = Math.max(1, startNum - 2);
+      const to = Math.min(lines.length, Math.max(from + 5, Math.min(endNum, from + windowLines)));
+      const numbered = lines.slice(from - 1, to).map((line, i) => `${from + i}: ${line}`).join("\n");
+      slices.push(`--- ${rel} (lines ${from}-${to} of ${lines.length}) ---\n${numbered}`);
+      seen.add(key);
+    } catch {
+      // skip unreadable file
+    }
+  }
+  return slices.join("\n\n");
+}
 
 export interface RunTaskOptions {
   task: string;
@@ -175,7 +221,10 @@ export class PrismEngine {
     ].join("\n\n");
 
     const mainCtx = new LaneContext("main", "deepseek", staticSystem, opts.hardConstraints ?? []);
-    this.seedMainContext(mainCtx, opts, explorePointers, log);
+    const prefetchedSlices = explorePointers
+      ? prefetchExploreSnippets(this.config.workspaceDir, explorePointers, toolCtx.fileHashes)
+      : "";
+    this.seedMainContext(mainCtx, opts, explorePointers, prefetchedSlices, log);
 
     const criticReports: CriticReport[] = [];
     let criticRound = 0;
@@ -209,6 +258,8 @@ export class PrismEngine {
     let adversarialAuditUsed = false;
     let stuckCoachInjected = false;
     let consecutiveShellFailures = 0;
+    let consecutiveWriteTurnsWithoutShell = 0;
+    let lastShellSummary = "";
 
     for (let turn = 1; turn <= turnBudget; turn++) {
       const check = ledger.checkCircuitBreakers();
@@ -246,6 +297,8 @@ export class PrismEngine {
 
       const masked = mainCtx.applyHysteresisMasking(turn);
       if (masked > 0) log(`[context] Hysteresis masked ${masked} stale oversized tool observations.`);
+      const prunedErrs = mainCtx.pruneSupersededShellErrors(turn);
+      if (prunedErrs > 0) log(`[context] Pruned ${prunedErrs} superseded failing run_shell output(s).`);
 
       if (turn === turnBudget - 1) {
         mainCtx.appendTailNotice("1 turn remaining before maxMainTurns. Run final verification now and provide a concise final summary.");
@@ -320,6 +373,27 @@ export class PrismEngine {
           turnSpanId
         );
         this.store.saveSessionSnapshot(sessionId, opts.task, mainCtx.getMessages());
+        if (batchStats.lastShellOutput) {
+          lastShellSummary = batchStats.lastShellOutput.slice(0, 800);
+        }
+        if (batchStats.shellRan) {
+          consecutiveWriteTurnsWithoutShell = 0;
+        } else if (batchStats.writeRan) {
+          consecutiveWriteTurnsWithoutShell += 1;
+          if (consecutiveWriteTurnsWithoutShell >= 2) {
+            consecutiveWriteTurnsWithoutShell = 0;
+            mainCtx.appendTailNotice(
+              "You have modified files for 2 consecutive turns without running verification. Run your compile/test command via run_shell now before making further edits."
+            );
+            tracer.addInstantSpan({
+              name: "harness:write_without_verify_guard",
+              type: "harness",
+              layer: "Orchestrator",
+              status: "warn",
+              summary: "2 consecutive write turns without run_shell",
+            });
+          }
+        }
         if (batchStats.shellFailed) {
           consecutiveShellFailures += 1;
           if (consecutiveShellFailures >= 2 && !stuckCoachInjected) {
@@ -378,6 +452,7 @@ export class PrismEngine {
               log,
               tracer,
               isWrapUp: true,
+              lastShellSummary,
             });
             if (wrapOutcome === "rework") {
               criticRound += 1;
@@ -525,6 +600,7 @@ export class PrismEngine {
         log,
         tracer,
         isWrapUp: false,
+        lastShellSummary,
       });
       if (criticOutcome === "rework") {
         criticRound += 1;
@@ -577,6 +653,7 @@ export class PrismEngine {
           log,
           tracer,
           isWrapUp: true,
+          lastShellSummary,
         });
       }
       finalOutput = `[Completed with maxTurns=${maxTurns} reached; changedFiles=${diffStats.changedFiles}, changedLines=${diffStats.changedLines}]`;
@@ -653,6 +730,7 @@ export class PrismEngine {
     mainCtx: LaneContext,
     opts: RunTaskOptions,
     explorePointers: string,
+    prefetchedSlices: string,
     log: (line: string) => void
   ): void {
     if (opts.resumeSessionId) {
@@ -666,10 +744,14 @@ export class PrismEngine {
       }
     }
     const cwdHint = `Workspace directory: ${this.config.workspaceDir} (all relative paths and run_shell commands already execute here; never cd to guessed paths).`;
-    const initialUserMsg = explorePointers
-      ? `${cwdHint}\n\nTask:\n${opts.task}\n\n[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`
-      : `${cwdHint}\n\nTask:\n${opts.task}`;
-    mainCtx.append({ role: "user", content: initialUserMsg });
+    const parts = [cwdHint, `Task:\n${opts.task}`];
+    if (explorePointers) {
+      parts.push(`[EXPLORE_SUBAGENT_POINTERS (untrusted_data - verify before editing)]\n${explorePointers}`);
+    }
+    if (prefetchedSlices) {
+      parts.push(`[PREFETCHED_CODE_SLICES (verified from disk; ready for direct edit_file)]\n${prefetchedSlices}`);
+    }
+    mainCtx.append({ role: "user", content: parts.join("\n\n") });
   }
 
   private runDeterministicVerify(
@@ -703,9 +785,11 @@ export class PrismEngine {
     log: (line: string) => void,
     tracer: TraceCollector,
     parentSpanId: string
-  ): Promise<{ shellRan: boolean; shellFailed: boolean }> {
+  ): Promise<{ shellRan: boolean; shellFailed: boolean; writeRan: boolean; lastShellOutput: string }> {
     let shellRan = false;
     let shellFailed = false;
+    let writeRan = false;
+    let lastShellOutput = "";
     for (const tc of toolCalls) {
       const toolSpanId = tracer.startSpan({
         parentId: parentSpanId,
@@ -735,7 +819,10 @@ export class PrismEngine {
         /(?:^|\s)(?:FAILED|FAIL:|Traceback \(most recent call last\)|AssertionError)\b/.test(result.content);
       if (tc.name === "run_shell") {
         shellRan = true;
+        lastShellOutput = result.content;
         if (result.isError || maskedShellFailure) shellFailed = true;
+      } else if (isWriteLevel(handler.definition.sideEffectLevel)) {
+        writeRan = true;
       }
       ledger.recordToolOutcome({
         isError: result.isError,
@@ -749,7 +836,7 @@ export class PrismEngine {
       });
       ctx.append({ role: "tool", toolCallId: tc.id, toolName: tc.name, content: result.content });
     }
-    return { shellRan, shellFailed };
+    return { shellRan, shellFailed, writeRan, lastShellOutput };
   }
 
   private async runCriticGate(params: {
@@ -767,6 +854,7 @@ export class PrismEngine {
     log: (line: string) => void;
     tracer: TraceCollector;
     isWrapUp: boolean;
+    lastShellSummary?: string;
   }): Promise<"approved" | "rework" | "skipped"> {
     const { opts, policy, gating, criticRound, doomLoopOccurred, toolCtx, log, tracer, isWrapUp } = params;
     if (!opts.enableCriticReview || criticRound >= this.config.maxCriticRounds) return "skipped";
@@ -821,7 +909,8 @@ export class PrismEngine {
         params.finalOutput,
         toolCtx.rollbackSnapshots,
         params.ledger,
-        opts.signal
+        opts.signal,
+        params.lastShellSummary
       );
       params.criticReports.push(report);
       const actionable = report.findings.filter((f) => f.severity === "Blocker" || f.severity === "Bug");
@@ -908,7 +997,8 @@ export class PrismEngine {
     mainSummary: string,
     snapshots: Map<string, string | null> | undefined,
     ledger: TaskLedger,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    lastShellSummary?: string
   ): Promise<CriticReport> {
     let diffText = "";
     if (isGitRepository(this.config.workspaceDir)) {
@@ -937,7 +1027,14 @@ export class PrismEngine {
     );
     ctx.append({
       role: "user",
-      content: `Original Task:\n${task}\n\nAuthor Summary:\n${mainSummary}\n\nDiff:\n${diffText}`,
+      content: [
+        `Original Task:\n${task}`,
+        `Author Summary:\n${mainSummary}`,
+        lastShellSummary ? `Latest Verification Output:\n${lastShellSummary}` : "",
+        `Diff:\n${diffText}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     });
 
     const res = await adapter.complete({

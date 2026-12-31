@@ -416,4 +416,27 @@ describe("Deterministic Tools, Code Intelligence & Side-Effect Guards", () => {
       }).trigger
     ).toBe(true);
   });
+
+  it("prunes superseded failing shell outputs (#3) and preserves first error anchor on truncation (#5) (V0.8)", () => {
+    const ctx = new LaneContext("main", "deepseek", "static", [], { maskCooldownTurns: 2 });
+    const bigFail = (n: number) => `exit_code=1\nerror[E000${n}]: sample failure\n${"detail line\n".repeat(40)}`;
+    ctx.append({ role: "tool", toolCallId: "t1", toolName: "run_shell", content: bigFail(1) });
+    ctx.append({ role: "tool", toolCallId: "r1", toolName: "read_file", content: "source code ".repeat(60) });
+    ctx.append({ role: "tool", toolCallId: "t2", toolName: "run_shell", content: bigFail(2) });
+    ctx.append({ role: "tool", toolCallId: "t3", toolName: "run_shell", content: bigFail(3) });
+
+    const pruned = ctx.pruneSupersededShellErrors(5, 2);
+    expect(pruned).toBe(1);
+    const msgs = ctx.getMessages();
+    expect(msgs[1].content).toContain("[SUPERSEDED_SHELL_ERROR");
+    expect(msgs[2].content).toContain("source code"); // read_file untouched
+    expect(msgs[3].content).toContain("error[E0002]"); // recent 2 kept verbatim
+    expect(msgs[4].content).toContain("error[E0003]");
+
+    // #5 Error-First Shell Truncation preserves middle primary error anchor
+    const noisyBuild = `${"Compiling crate...\n".repeat(200)}error[E0382]: borrow of moved value: \`x\`\n  --> src/lib.rs:42:5\n${"warning: unused\n".repeat(300)}error: could not compile`;
+    const cut = smartTruncateOutput(noisyBuild, 1200, true);
+    expect(cut).toContain("error[E0382]: borrow of moved value");
+    expect(cut).toContain("error: could not compile");
+  });
 });

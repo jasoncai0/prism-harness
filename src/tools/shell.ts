@@ -11,11 +11,34 @@ const DANGEROUS_L2_PATTERNS = [
 ];
 
 /**
- * Truncates long shell output while ALWAYS preserving exit_code + head summary + tail errors
- * (defends against Side-Effect Pitfall 8: swallowing trailing FAIL messages).
+ * Truncates long shell output while ALWAYS preserving exit_code + primary error root-cause anchor + tail summary
+ * (V0.8 #5 Error-First Truncation: prevents compiler/test first-error blocks in the middle from being dropped).
  */
-export function smartTruncateOutput(output: string, maxChars = 6000): string {
+export function smartTruncateOutput(output: string, maxChars = 6000, isError = false): string {
   if (output.length <= maxChars) return output;
+
+  if (isError) {
+    const firstErrMatch = output.match(
+      /(?:error\[E\d+\]|error TS\d+|--- FAIL:|FAIL:|Traceback \(most recent call last\)|AssertionError|panic:)/
+    );
+    if (firstErrMatch && firstErrMatch.index !== undefined) {
+      const headBudget = Math.floor(maxChars * 0.15);
+      const errBudget = Math.floor(maxChars * 0.45);
+      const tailBudget = maxChars - headBudget - errBudget;
+      const errStart = Math.max(headBudget, firstErrMatch.index - 120);
+      const errEnd = Math.min(output.length - tailBudget, errStart + errBudget);
+      if (errEnd > errStart + 100) {
+        return [
+          output.slice(0, headBudget),
+          `\n... [TRUNCATED; primary error anchor preserved] ...\n`,
+          output.slice(errStart, errEnd),
+          `\n... [TRUNCATED; tail summary preserved] ...\n`,
+          output.slice(-tailBudget),
+        ].join("");
+      }
+    }
+  }
+
   const headChars = Math.floor(maxChars * 0.35);
   const tailChars = maxChars - headChars;
   const omitted = output.length - maxChars;
@@ -132,7 +155,7 @@ export const runShellTool: ToolHandler = {
         ctx.signal?.removeEventListener("abort", onAbort);
         const exitCode = code ?? (killedReason ? 124 : 1);
         const prefix = killedReason ? `[KILLED: ${killedReason}] ` : "";
-        const body = smartTruncateOutput(output.trim() || "(no output)");
+        const body = smartTruncateOutput(output.trim() || "(no output)", 6000, exitCode !== 0);
         resolve({
           isError: exitCode !== 0,
           exitCode,
