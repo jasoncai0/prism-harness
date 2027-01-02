@@ -4,10 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import type { PrismConfig } from "../config.js";
 import { GlmAdapter } from "../providers/glm.js";
+import { KimiAdapter } from "../providers/kimi.js";
 import { repairAndParseToolArgs } from "../tools/types.js";
 import { LaneContext } from "./context.js";
 import { PrismEngine, type RunTaskOptions } from "./engine.js";
-import { inspectGitDiffStats, shouldTriggerSecondCandidate, type AdaptiveBoNDecisionInput } from "./gating.js";
+import { compactDiffForCritic, inspectGitDiffStats, shouldTriggerSecondCandidate, type AdaptiveBoNDecisionInput } from "./gating.js";
 import { TaskLedger } from "./ledger.js";
 
 export { shouldTriggerSecondCandidate, type AdaptiveBoNDecisionInput };
@@ -73,36 +74,42 @@ async function runTieBreakerJudge(
   candidates: CandidateOutcome[]
 ): Promise<{ winnerId: number | null; usd: number; reason: string }> {
   const glm = new GlmAdapter(baseConfig.providers.glm);
-  if (!glm.isConfigured() || candidates.length < 2) {
+  const kimi = new KimiAdapter(baseConfig.providers.kimi);
+  const primary = baseConfig.criticProvider === "kimi" ? kimi : glm;
+  const secondary = baseConfig.criticProvider === "kimi" ? glm : kimi;
+  const judge = primary.isConfigured() ? primary : secondary.isConfigured() ? secondary : null;
+  if (!judge || candidates.length < 2) {
     return { winnerId: null, usd: 0, reason: "judge_unconfigured" };
   }
   const ledger = new TaskLedger({
-    maxUsdPerTask: 0.1,
-    maxWallClockSec: 60,
+    maxUsdPerTask: 0.2,
+    maxWallClockSec: 120,
     maxIdenticalErrorStreak: 3,
     maxReadOnlyStreak: 8,
   });
   const ctx = new LaneContext(
     "critic",
-    "glm",
+    judge.id,
     [
       "You are an impartial code judge comparing two candidate patches that both compiled and passed self-tests.",
-      "Select the candidate that more faithfully satisfies EVERY specification detail and edge case.",
+      "Select the candidate that more faithfully satisfies EVERY specification detail and edge case (exact delimiters, no unrequested panics on void/() mutators, no exponential blowup, clean API/macro hygiene).",
+      "Keep internal reasoning concise and output ONLY the raw JSON object without markdown fences.",
       'Return ONLY valid JSON: {"winner": 1 | 2, "reason": "one concise sentence"}',
     ].join("\n\n")
   );
   const diffSnippets = candidates
-    .map((c) => `=== CANDIDATE #${c.candidateId} (diff=${c.diffLines}L) ===\n${c.patch.slice(0, 5000)}`)
+    .map((c) => `=== CANDIDATE #${c.candidateId} (diff=${c.diffLines}L) ===\n${compactDiffForCritic(c.patch, 5000)}`)
     .join("\n\n");
   ctx.append({ role: "user", content: `Specification:\n${task.slice(0, 4000)}\n\n${diffSnippets}` });
 
   try {
-    const res = await glm.complete({
+    const res = await judge.complete({
       lane: "critic",
       messages: ctx.getMessages(),
       tools: [],
       thinkingBudget: "low",
       temperature: 0.1,
+      maxTokens: baseConfig.criticMaxTokens,
     });
     ledger.recordUsage(res.usage);
     const parsed = repairAndParseToolArgs(res.content);
@@ -112,7 +119,7 @@ async function runTieBreakerJudge(
         return {
           winnerId,
           usd: ledger.totalUsd,
-          reason: `glm_judge(${String(parsed.args.reason ?? "").slice(0, 80)})`,
+          reason: `${judge.id}_judge(${String(parsed.args.reason ?? "").slice(0, 80)})`,
         };
       }
     }

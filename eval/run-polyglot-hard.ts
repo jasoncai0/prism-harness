@@ -382,7 +382,7 @@ async function runBestOf2Trial(
   const startedAt = Date.now();
   const config = loadConfig(workDir, envPath);
   config.maxUsdPerTask = 1.2;
-  config.maxWallClockSec = 240;
+  config.maxWallClockSec = 300;
 
   const verifyCmd = hiddenTests ? `cargo test --offline` : ex.verifyCmd;
   const prompt = [
@@ -410,7 +410,8 @@ async function runBestOf2Trial(
     enableDualEntry: false,
     enableExploreSubAgent: true,
     enableCriticReview: true,
-    maxMainTurns: 20,
+    blockedShellPatterns: hiddenTests ? [/polyglot-benchmark/i, /\b(curl|wget)\s+.*https?:\/\//i] : undefined,
+    maxMainTurns: 30,
   };
 
   try {
